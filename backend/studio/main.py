@@ -1,6 +1,7 @@
 import logging
 import math
 import os
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -11,13 +12,16 @@ from pydantic import Field
 from studio import storage as db
 from studio.schemas import Scene, DemoCreate, JudgeSpec, ExperimentCreate, Review, Promotion, TASK, StrictModel, Waypoint
 from studio.adapters.simulation import Simulator, make_simulator, default_waypoints, task_waypoints, record
+from studio.adapters.world import make_world
 from studio.adapters.models import ReplayModel, HTTPModel, build_model, adapter_statuses
 from studio.judges import DEFAULT_RUBRIC, evaluate, rendered_frames, judge_connection, judge_connections
-from studio import authoring_api, comparisons, judge_lab_api, task_api, assets, blender_adapter, scene_packages, robot_visuals
+from studio import authoring_api, comparisons, judge_lab_api, task_api, assets, blender_adapter, blender_render, scene_packages, robot_visuals, audit, dataset_export, teacher_student, real_ingest
 from studio.schemas import task_for_scene
 from studio import calibration_sets
 
 logger = logging.getLogger("studio")
+# `STUDIO_UI_ORIGIN` may name one extra UI origin, and only a loopback one.
+LOOPBACK_ORIGIN = re.compile(r"http://(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}")
 executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="episode")
 cancelled: dict[str, threading.Event] = {}
 queue_lock = threading.RLock()
@@ -54,7 +58,9 @@ async def lifespan(app):
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="episode")
     seed()
     authoring_api.startup()
+    teacher_student.startup()
     yield
+    teacher_student.shutdown()
     authoring_api.shutdown()
     for event in list(cancelled.values()):
         event.set()
@@ -71,15 +77,21 @@ app.include_router(blender_adapter.router)
 app.include_router(scene_packages.router)
 app.include_router(robot_visuals.router)
 app.include_router(calibration_sets.router)
+app.include_router(audit.router)
+app.include_router(dataset_export.router)
+app.include_router(teacher_student.router)
+app.include_router(blender_render.router)
+app.include_router(real_ingest.router)
 
 
 @app.middleware("http")
 async def local_origin(request: Request, call_next):
     origin = request.headers.get("origin")
     allowed = {"http://127.0.0.1:5178", "http://localhost:5178", "http://127.0.0.1:8788", "http://localhost:8788"}
-    # The private cloud studio uses an SSH-forwarded loopback port.
-    if os.environ.get("STUDIO_UI_ORIGIN") == "http://127.0.0.1:8789":
-        allowed.add("http://127.0.0.1:8789")
+    # An SSH-forwarded or smoke-test UI on another loopback port (for example the private cloud studio on 8789).
+    extra_origin = os.environ.get("STUDIO_UI_ORIGIN", "")
+    if LOOPBACK_ORIGIN.fullmatch(extra_origin):
+        allowed.add(extra_origin)
     if request.method not in ["GET", "HEAD", "OPTIONS"] and origin and origin not in allowed:
         return JSONResponse({"detail": "This local API does not accept writes from that origin."}, status_code=403)
     return await call_next(request)
@@ -215,14 +227,34 @@ def run_experiment(id, event):
     experiment = db.get("experiment", id)
     db.update("experiment", id, status="running")
     demos = [{**d, "artifact": db.read_artifact(d["artifact_id"])} for d in experiment["context"]]
+    stress_cases = experiment.get("stress_cases") or []
     try:
         for index in range(experiment["episodes"]):
             if event.is_set():
                 break
-            scene = Scene(**{**experiment["scene"], "seed": experiment["scene"]["seed"] + index})
-            sim = make_simulator(scene)
+            seed = experiment["scene"]["seed"] + index
+            base_scene = Scene(**{**experiment["scene"], "seed": seed})
+            episode_task = experiment["task"]
+            stress_case = None
+            perturbation = None
+            if stress_cases and index < len(stress_cases):
+                from studio.stress import general_case_world
+                stress_case = stress_cases[index]
+                scene, episode_task, perturbation = general_case_world(base_scene, episode_task, stress_case, seed)
+            else:
+                scene = base_scene
+            sim = make_world(scene, perturbation=perturbation)
             frames, actions = [sim.snapshot()], []
-            model = build_model(experiment["adapter"], demonstrations=demos, observation=frames[0], task=experiment["task"], instructions=experiment["instructions"], simulator=sim, **({"horizon_steps": experiment.get("horizon_steps") or max((len(d["artifact"]["actions"]) for d in demos), default=180)} if experiment["adapter"] == "icrt" else {}))
+            model = build_model(
+                experiment["adapter"],
+                demonstrations=demos,
+                observation=frames[0],
+                task=episode_task,
+                instructions=experiment["instructions"],
+                simulator=sim,
+                context_strategy=experiment.get("context_strategy", "uniform"),
+                **({"horizon_steps": experiment.get("horizon_steps") or max((len(d["artifact"]["actions"]) for d in demos), default=180)} if experiment["adapter"] == "icrt" else {}),
+            )
             try:
                 length = experiment.get("horizon_steps") or (len(model.actions) if isinstance(model, ReplayModel) else max((len(d["artifact"]["actions"]) for d in demos), default=180))
                 for _ in range(min(length, 1200)):
@@ -231,12 +263,17 @@ def run_experiment(id, event):
                     action = model.act(frames[-1])
                     actions.append(action)
                     frames.append(sim.step(action))
+                    if getattr(model, "done", False):
+                        break
             finally:
                 model.close()
+                close_world = getattr(sim, "close", None)
+                if callable(close_world):
+                    close_world()
             if event.is_set():
                 break
-            artifact = {"scene": scene.model_dump(), "xml": sim.source, "frames": frames, "actions": actions, "frequency": sim.frequency, "task": experiment["task"], "model": getattr(model, "metadata", {"adapter": experiment["adapter"]}), "predictions": getattr(model, "predictions", [])}
-            episode = db.save("episode", {"experiment_id": id, "index": index + 1, "scene": scene.model_dump(), "artifact_id": db.write_artifact(artifact), "duration": frames[-1]["t"], "selected_demo_id": model.selected["id"] if isinstance(model, ReplayModel) else None})
+            artifact = {"scene": scene.model_dump(), "xml": sim.source, "frames": frames, "actions": actions, "frequency": sim.frequency, "task": episode_task, "model": getattr(model, "metadata", {"adapter": experiment["adapter"]}), "predictions": getattr(model, "predictions", []), **({"stress_case": stress_case} if stress_case else {})}
+            episode = db.save("episode", {"experiment_id": id, "index": index + 1, "scene": scene.model_dump(), "artifact_id": db.write_artifact(artifact), "duration": frames[-1]["t"], "selected_demo_id": model.selected["id"] if isinstance(model, ReplayModel) else None, **({"stress_case": stress_case} if stress_case else {})})
             evaluation = save_evaluation(episode["id"], artifact, experiment["judge"])
             db.update("episode", episode["id"], evaluation_id=evaluation["id"], initial_evaluation_id=evaluation["id"])
             db.update("experiment", id, completed=index + 1)
@@ -253,6 +290,10 @@ def prepare_experiment(spec: ExperimentCreate):
         connection = next(a for a in adapter_statuses() if a["id"] == "icrt")
         if not connection["ready"]:
             raise HTTPException(409, "Start the ICRT checkpoint worker before running inference. See the ICRT integration guide.")
+    if spec.adapter in {"policy_v2", "hybrid_v2"}:
+        connection = next(a for a in adapter_statuses() if a["id"] == spec.adapter)
+        if not connection["ready"]:
+            raise HTTPException(409, "Connect a robot-harness-v2 policy endpoint via STUDIO_POLICY_V2_ENDPOINT before running inference.")
     if spec.adapter == "replay" and not spec.demo_ids:
         raise HTTPException(422, "Trajectory replay requires a demonstration. Choose an inference model for the zero-demo condition.")
     if spec.adapter == "http" and not os.environ.get("STUDIO_ROBOT_ENDPOINT"):
@@ -279,6 +320,10 @@ def prepare_experiment(spec: ExperimentCreate):
     if spec.adapter == "astra":
         from studio.astra_runs import prepare
         return prepare(spec, prepared)
+    if spec.stress_suite == "general-v1":
+        from studio.stress import GENERAL_CASES
+        prepared["stress_cases"] = GENERAL_CASES
+        prepared["episodes"] = len(GENERAL_CASES)
     return prepared
 
 
@@ -357,6 +402,12 @@ def camera_frame(id: str, frame: int = 0):
     artifact = db.read_artifact(episode["artifact_id"])
     if not 0 <= frame < len(artifact["frames"]):
         raise HTTPException(422, "Frame index is outside the recording")
+    if artifact.get("real_episode"):
+        stored = artifact.get("camera_frames") or []
+        if not stored:
+            raise HTTPException(404, "No camera images were stored for this imported recording")
+        best = min(stored, key=lambda item: abs(int(item.get("frame", 0)) - frame))
+        return {"t": best["t"], "image": best["image"], "camera": best.get("camera", "real")}
     try:
         return rendered_frames(artifact, [frame])[0]
     except RuntimeError as exc:

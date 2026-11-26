@@ -21,7 +21,7 @@ from pydantic import Field, ValidationError
 
 from studio.authoring import (
     AUTHOR_INSTRUCTIONS, MAX_BUILDS, MAX_ROUNDS, MODEL, AuthorError,
-    SceneProgram, check_cancel, compile_program,
+    SceneProgram, build_budget, build_limit_message, check_cancel, compile_program, number_word,
 )
 from studio.images import image_path
 from studio.judges import rendered_frames
@@ -36,6 +36,8 @@ class SceneReply(StrictModel):
 
 TURN_TIMEOUT_SECONDS = 180
 JOB_TIMEOUT_SECONDS = 660
+# A code scene may take five builds (authoring.CODE_MAX_BUILDS), each followed by the physics gate.
+CODE_JOB_TIMEOUT_SECONDS = 1500
 MAX_EVENT_BYTES = 2 * 1024 * 1024
 MAX_REPLY_BYTES = 256 * 1024
 
@@ -61,18 +63,44 @@ def codex_environment():
     return {**{key: value for key, value in os.environ.items() if key in allowed}, "RUST_LOG": "error"}
 
 
+# Words that mean the installed CLI rejected one of the studio's command-line options. Each
+# names a parse failure; a bare "unrecognized" is not one, because every run prints a harmless
+# warning that an unrecognized configuration setting (tools.view_image) "is ignored".
+_CLI_OPTION_ERRORS = (
+    "unexpected argument", "unrecognized argument", "unrecognized option", "unrecognized subcommand",
+    "unknown feature", "invalid config",
+)
+_NETWORK_ERRORS = (
+    "stream disconnected", "error sending request", "connection reset", "connection refused", "connection closed",
+    "connection error", "network error", "network is unreachable", "dns error", "failed to lookup address",
+    "tls handshake", "timed out",
+)
+
+
+def _failure_text(events: str) -> str:
+    """The run output without the lines Codex prints as warnings about settings it ignores."""
+    kept = []
+    for line in events.lower().splitlines():
+        if "is ignored" in line or "will be ignored" in line:
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def _safe_failure(events):
     # Classify provider/runtime errors without returning raw messages, prompts,
     # host paths, or any credential material they might contain.
-    lowered = events.lower()
+    lowered = _failure_text(events)
     if any(word in lowered for word in ("usage_limit", "rate_limit", "quota", "usage limit")):
         return "Your Codex subscription reached a usage limit. Retry after the limit resets. No API key was used."
     if any(word in lowered for word in ("model_not_found", "model not found", "model is not supported", "model_not_supported", "not supported when", "does not exist")):
         return "GPT-6 Astra is unavailable for this Codex login. No alternate model was used."
     if any(word in lowered for word in ("unauthorized", "authentication", "401", "token_expired", "login required")):
         return "Codex needs a fresh ChatGPT sign-in. Run codex login on the backend machine, then retry."
-    if any(word in lowered for word in ("unexpected argument", "unknown feature", "unrecognized", "invalid config")):
+    if any(word in lowered for word in _CLI_OPTION_ERRORS):
         return "This Codex CLI does not support the studio's isolated authoring options. Update Codex and retry."
+    if any(word in lowered for word in _NETWORK_ERRORS):
+        return "Codex lost its connection to the model service. Check the backend network connection, then retry. Your draft is saved."
     return "Codex could not complete the Astra request. Check its sign-in, model access, and network connection, then retry."
 
 
@@ -84,13 +112,13 @@ user configuration. Exec exposes this isolation directly while retaining
 Codex's supported authentication and refresh handling.
 """
 
-    def __init__(self, folder: Path, instructions: str):
+    def __init__(self, folder: Path, instructions: str, job_timeout_s: float | None = None):
         self.folder = folder
         self.instructions = folder / "scene-author.md"
         self.instructions.write_text(instructions, encoding="utf-8")
         self.schema = folder / "reply.schema.json"
         self.schema.write_text(json.dumps(SceneReply.model_json_schema()), encoding="utf-8")
-        self.deadline = time.monotonic() + JOB_TIMEOUT_SECONDS
+        self.deadline = time.monotonic() + (JOB_TIMEOUT_SECONDS if job_timeout_s is None else job_timeout_s)
         self.round = 0
         self.process = None
 
@@ -201,6 +229,22 @@ Codex's supported authentication and refresh handling.
 
 
 def author_instructions(program_model=SceneProgram, extra_instructions=""):
+    # Code-native and general 3D worlds use their own clean instructions with zero tabletop block/tray rules.
+    builds = number_word(build_budget(program_model)[0])
+    if program_model is not SceneProgram and ("Code-Native MuJoCo" in extra_instructions or "GENERAL 3D" in extra_instructions):
+        return extra_instructions.strip() + f"""
+
+Reply only with JSON matching the response schema. To build, set action="build",
+program_json to a JSON-encoded program matching the schema below, and summary to a short description.
+The host validates and simulates the program in MuJoCo and gives you numerical checks,
+telemetry, and any error traceback. You cannot execute shell commands directly; the host runs your script.
+You may propose at most {builds} builds. After seeing passing simulator feedback, set
+action="finish", program_json="", and summary to a short account of what you
+built, its measured outcome, and its limitations. Do not claim success before
+receiving simulation evidence.
+
+Program JSON schema:
+""" + json.dumps(program_model.model_json_schema())
     # Keep the scene language and physics constraints shared with API authoring,
     # while replacing its tool-call protocol with structured proposals.
     scene_rules = AUTHOR_INSTRUCTIONS.split("After simulate_scene,")[0]
@@ -213,7 +257,7 @@ program_json to a JSON-encoded scene program, and summary to a short description
 The host validates and simulates the program and gives you numerical checks and
 camera images. You cannot execute commands or read files. Do not request tools.
 Correct failed placement, misses, or obstructed paths with another build.
-You may propose at most three builds. After seeing simulator feedback, set
+You may propose at most """ + builds + """ builds. After seeing simulator feedback, set
 action="finish", program_json="", and summary to a short account of what you
 built, its measured outcome, and its limitations. Do not claim success before
 receiving simulation evidence. A failed state check is evidence of failure.
@@ -262,10 +306,11 @@ def _compile_candidate(program_json, builds, latest, progress, event, folder, ta
         report = {"compiled": False, "retained_candidate": latest["builds"] if latest else None,
             "errors": exc.errors(include_url=False, include_input=False, include_context=False)}
         progress("The scene needs corrections to its dimensions or motion parameters.")
-    except ValueError:
+    except ValueError as exc:
+        detail = str(exc).strip()[:1800] if program_model is not SceneProgram else "The scene could not be simulated. Revise geometry, positions, and waypoints within the schema."
         report = {"compiled": False, "retained_candidate": latest["builds"] if latest else None,
-            "error": "The scene could not be simulated. Revise geometry, positions, and waypoints within the schema."}
-        progress("The scene could not run; sending validation feedback to Astra.")
+            "error": detail}
+        progress("The scene could not run; sending validation feedback to the scene author.")
     return latest, report, photos
 
 
@@ -281,21 +326,27 @@ def author_scene_codex(draft: dict, parent_program: dict | None, progress: Calla
     feedback_photos = []
     history = []
     builds = 0
+    max_builds, max_rounds = build_budget(program_model)
+    is_code = (max_builds, max_rounds) != (MAX_BUILDS, MAX_ROUNDS)
     total_usage = {"input_tokens": 0, "output_tokens": 0}
     progress("Reading the scene brief and photos with your Codex subscription.")
     with tempfile.TemporaryDirectory(prefix="studio-codex-author-") as directory:
         folder = Path(directory)
-        with session_factory(folder, author_instructions(program_model,extra_instructions)) as session:
-            for turn in range(MAX_ROUNDS):
+        instructions = author_instructions(program_model, extra_instructions)
+        # Only the real session takes the longer job limit; a substituted factory keeps its two-argument call.
+        opened = (session_factory(folder, instructions, CODE_JOB_TIMEOUT_SECONDS)
+                  if is_code and session_factory is CodexSession else session_factory(folder, instructions))
+        with opened as session:
+            for turn in range(max_rounds):
                 check_cancel(event)
                 brief = {"request": draft["prompt"], "name": draft["name"],
                     "previous_scene": parent_program, "history": history,
                     "human_task": draft.get("task"), "robot_embodiment": draft.get("embodiment"), "known_measurements": draft.get("measurements", []),
                     "available_assets": draft.get("assets", []),
-                    "builds_remaining": MAX_BUILDS - builds,
+                    "builds_remaining": max_builds - builds,
                     "instruction": "Propose a build." if not history else
                         "Inspect the feedback. Repair the scene or finish with an honest summary."
-                        if builds < MAX_BUILDS else "No builds remain. Finish with an honest summary of the retained candidate."}
+                        if builds < max_builds else "No builds remain. Finish with an honest summary of the retained candidate."}
                 raw, usage = session.run(json.dumps(brief, ensure_ascii=False),
                     reference_photos + feedback_photos, event)
                 check_cancel(event)
@@ -318,8 +369,8 @@ def author_scene_codex(draft: dict, parent_program: dict | None, progress: Calla
                     latest.update(summary="\n".join([*notes, reply.summary]).strip()[:4000]
                         or "Scene compiled and recorded. Review the state checks and assumptions.", usage=total_usage)
                     return latest
-                if builds >= MAX_BUILDS:
-                    raise AuthorError("The scene still needs work after three simulation attempts. Revise the brief and retry.")
+                if builds >= max_builds:
+                    raise AuthorError(build_limit_message(max_builds))
                 builds += 1
                 latest, report, feedback_photos = _compile_candidate(reply.program_json, builds,
                     latest, progress, event, folder, draft.get("task"), draft.get("embodiment"),program_model,compiler)

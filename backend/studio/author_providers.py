@@ -6,9 +6,10 @@ import threading
 import time
 from typing import Literal
 
-from studio.authoring import api_key
+from studio.authoring import MODEL, api_key
+from studio.claude_provider import CLAUDE_MODEL, claude_status, refresh_claude_status
 
-Provider = Literal["codex", "openai"]
+Provider = Literal["claude", "codex", "openai"]
 _cache_lock = threading.Lock()
 _cached_probe: tuple[float, str, dict] | None = None
 
@@ -54,25 +55,37 @@ def codex_status():
 
 
 def provider_status(provider: Provider):
+    if provider == "claude":
+        return claude_status()
     if provider == "codex":
         return codex_status()
     if provider != "openai":
-        raise ValueError("Choose codex or openai for the scene author")
+        raise ValueError("Choose claude, codex, or openai for the scene author")
     configured = bool(api_key())
     return {"id": "openai", "name": "OpenAI API", "configured": configured,
         "message": "Using the backend OpenAI API key." if configured else "Set OPENAI_API_KEY on the backend and restart it to use the OpenAI API connection."}
 
 
+def provider_model_and_source(provider: str | None) -> tuple[str, str]:
+    if provider == "claude":
+        return CLAUDE_MODEL, "claude"
+    return MODEL, "astra"
+
+
 def default_provider() -> Provider:
     configured = os.environ.get("STUDIO_AUTHOR_PROVIDER", "auto").strip().lower()
-    if configured in {"codex", "openai"}:
+    if configured in {"claude", "codex", "openai"}:
         return configured
     if configured != "auto":
-        raise ValueError("STUDIO_AUTHOR_PROVIDER must be auto, codex, or openai")
-    return "codex" if codex_status()["configured"] else "openai"
+        raise ValueError("STUDIO_AUTHOR_PROVIDER must be auto, claude, codex, or openai")
+    if codex_status()["configured"]:
+        return "codex"
+    if claude_status()["configured"]:
+        return "claude"
+    return "openai"
 
 
 def connection_status():
     selected = default_provider()
-    providers = [provider_status("codex"), provider_status("openai")]
+    providers = [provider_status("codex"), provider_status("openai"), provider_status("claude")]
     return {"provider": selected, "configured": next(item["configured"] for item in providers if item["id"] == selected), "providers": providers}

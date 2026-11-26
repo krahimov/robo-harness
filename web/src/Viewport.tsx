@@ -4,7 +4,7 @@ import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {TransformControls} from 'three/addons/controls/TransformControls.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {Maximize2, Scan, RotateCcw, Move, LockKeyhole} from 'lucide-react';
-import type {Frame} from './types';
+import type {Frame,MeshAssetData} from './types';
 import './viewport-editing.css';
 
 let pandaVisuals:Promise<THREE.Group>|undefined;
@@ -32,6 +32,8 @@ export type EditableSceneObject = {
 
 type ViewportProps = {
   frame?:Frame;
+  meshLibrary?:Record<string,MeshAssetData>;
+  sceneKey?:string;
   compact?:boolean;
   objects?:EditableSceneObject[];
   selectedObjectId?:string|null;
@@ -41,13 +43,24 @@ type ViewportProps = {
   disabled?:boolean;
 };
 
-export default function Viewport({frame,compact=false,objects=[],selectedObjectId=null,onSelectObject,onMoveObject,editing=false,disabled=false}:ViewportProps) {
+const isWorldScale=(embodiment?:string)=>embodiment==='code-world-v1'||embodiment==='unitree-g1-humanoid-v1'||embodiment==='unitree-go2-quadruped-v1'||embodiment==='franka-freeform-v1'||embodiment==='general-world-v1';
+const embodimentBadge=(embodiment?:string)=>{
+  if(embodiment==='code-world-v1')return 'CODE-NATIVE MUJOCO';
+  if(embodiment==='unitree-g1-humanoid-v1')return 'UNITREE G1 HUMANOID';
+  if(embodiment==='unitree-go2-quadruped-v1')return 'UNITREE GO2 QUADRUPED';
+  if(embodiment==='franka-freeform-v1')return 'FRANKA PANDA · CODE WORLD';
+  if(embodiment==='general-world-v1')return 'GENERAL 3D WORLD';
+  if(embodiment==='franka-panda-v1')return 'FRANKA PANDA';
+  return 'CARTESIAN GRIPPER';
+};
+
+export default function Viewport({frame,meshLibrary,sceneKey,compact=false,objects=[],selectedObjectId=null,onSelectObject,onMoveObject,editing=false,disabled=false}:ViewportProps) {
   const host=useRef<HTMLDivElement>(null);
   const update=useRef<(frame?:Frame)=>void>(()=>{});
   const syncEditing=useRef<()=>void>(()=>{});
   const reset=useRef<(top:boolean)=>void>(()=>{});
-  const latest=useRef({objects,selectedObjectId,onSelectObject,onMoveObject,editing,disabled});
-  latest.current={objects,selectedObjectId,onSelectObject,onMoveObject,editing,disabled};
+  const latest=useRef({objects,selectedObjectId,onSelectObject,onMoveObject,editing,disabled,meshLibrary,sceneKey});
+  latest.current={objects,selectedObjectId,onSelectObject,onMoveObject,editing,disabled,meshLibrary,sceneKey};
   const [failure,setFailure]=useState('');
   const [dragging,setDragging]=useState(false);
   const instructionsId=useId();
@@ -65,15 +78,18 @@ export default function Viewport({frame,compact=false,objects=[],selectedObjectI
     renderer.domElement.tabIndex=0;
     el.appendChild(renderer.domElement);
     const scene=new THREE.Scene();
-    const camera=new THREE.PerspectiveCamera(39,1,.01,20);
+    const camera=new THREE.PerspectiveCamera(42,1,.01,80);
     camera.up.set(0,0,1);
     camera.position.set(1.2,-1.5,1.05);
     const controls=new OrbitControls(camera,renderer.domElement);
-    controls.target.set(0,0,.15);controls.enableDamping=true;controls.minDistance=.6;controls.maxDistance=3.8;controls.maxPolarAngle=Math.PI*.49;
-    scene.add(new THREE.HemisphereLight(0xe5eee0,0x304735,2.3));
-    const light=new THREE.DirectionalLight(0xfff5dc,3);light.position.set(-.5,-.8,2);light.castShadow=true;
-    light.shadow.mapSize.set(2048,2048);light.shadow.camera.left=-1;light.shadow.camera.right=1;light.shadow.camera.top=1;light.shadow.camera.bottom=-1;light.shadow.normalBias=.004;scene.add(light);
-    const grid=new THREE.GridHelper(2.8,40,0x617368,0x33473c);grid.rotation.x=Math.PI/2;grid.position.z=-.073;scene.add(grid);
+    controls.target.set(0,0,.15);controls.enableDamping=true;controls.minDistance=.4;controls.maxDistance=18;controls.maxPolarAngle=Math.PI*.49;
+    scene.add(new THREE.HemisphereLight(0xeef4ff,0x273440,2.2));
+    const light=new THREE.DirectionalLight(0xfff6e4,2.8);light.position.set(-1.8,-2.4,4.8);light.castShadow=true;
+    light.shadow.mapSize.set(2048,2048);light.shadow.camera.left=-4.5;light.shadow.camera.right=4.5;light.shadow.camera.top=4.5;light.shadow.camera.bottom=-4.5;light.shadow.normalBias=.004;scene.add(light);
+    const rim=new THREE.DirectionalLight(0x9bc2ff,1.0);rim.position.set(2.5,2.5,2.8);scene.add(rim);
+    const grid=new THREE.GridHelper(10,40,0x556478,0x2b3442);grid.rotation.x=Math.PI/2;grid.position.z=-.073;scene.add(grid);
+    let lastFramedKey:string|undefined;
+    let frameBounds=new THREE.Box3();
     const meshes=new Map<string,THREE.Mesh>();
     const signatures=new Map<string,string>();
     let disposed=false;
@@ -242,9 +258,39 @@ export default function Viewport({frame,compact=false,objects=[],selectedObjectI
     renderer.domElement.addEventListener('keydown',keyDown);
     window.addEventListener('blur',pointerCancel);
 
+    const frameCamera=(top:boolean)=>{
+      const worldScale=isWorldScale(lastFrame?.embodiment);
+      if(worldScale&&!frameBounds.isEmpty()){
+        const center=new THREE.Vector3();
+        const size=new THREE.Vector3();
+        frameBounds.getCenter(center);
+        frameBounds.getSize(size);
+        const radius=Math.max(0.75,size.length()*0.55);
+        const dist=Math.min(10,Math.max(1.85,radius*1.9));
+        if(top){
+          camera.position.set(center.x,center.y-0.01,center.z+dist*1.45);
+        }else{
+          camera.position.set(center.x-dist*0.52,center.y-dist*0.88,Math.max(0.95,center.z+dist*0.48));
+        }
+        controls.target.copy(center);
+        controls.update();
+        return;
+      }
+      if(worldScale){
+        camera.position.set(...(top?[0.2,-.001,4.2]:[-1.4,-2.4,1.65]) as [number,number,number]);
+        controls.target.set(0.2,0,0.65);
+      }else{
+        camera.position.set(...(top?[0,-.001,1.85]:[1.2,-1.5,1.05]) as [number,number,number]);
+        controls.target.set(0,0,.15);
+      }
+      controls.update();
+    };
+
     update.current=(next)=>{
       cancelDrag();
       lastFrame=next;
+      const worldScale=isWorldScale(next?.embodiment);
+      grid.position.z=worldScale?0:-.073;
       if(next?.embodiment==='franka-panda-v1'&&!requestedPanda){
         requestedPanda=true;
         loadPandaVisuals().then(group=>{if(!disposed)pendingPanda=group;}).catch(()=>{});
@@ -252,18 +298,22 @@ export default function Viewport({frame,compact=false,objects=[],selectedObjectI
       const hiddenRobotGeoms=syncRobot(next);
       const visible=new Set(next?.geoms.filter(geom=>geom.color[3]>0&&!hiddenRobotGeoms.has(geom.name)).map(geom=>geom.name)||[]);
       for(const [name,mesh] of meshes){if(!visible.has(name)){disposeMesh(mesh);meshes.delete(name);signatures.delete(name);}}
+      const lib=latest.current.meshLibrary;
       if(next)for(const geom of next.geoms){
         if(geom.color[3]===0||hiddenRobotGeoms.has(geom.name))continue;
         let mesh=meshes.get(geom.name);
-        const signature=JSON.stringify([geom.type,geom.size,geom.color,geom.mesh_vertices,geom.mesh_faces]);
+        const libMesh=geom.mesh_id?lib?.[geom.mesh_id]:undefined;
+        const mVerts=geom.mesh_vertices??libMesh?.vertices;
+        const mFaces=geom.mesh_faces??libMesh?.faces;
+        const signature=geom.mesh_id?JSON.stringify([geom.type,geom.mesh_id,geom.color]):JSON.stringify([geom.type,geom.size,geom.color,mVerts,mFaces]);
         if(mesh&&signatures.get(geom.name)!==signature){disposeMesh(mesh);meshes.delete(geom.name);mesh=undefined;}
         if(!mesh){
           let shape:THREE.BufferGeometry;
-          if(geom.type==='mesh'&&geom.mesh_vertices&&geom.mesh_faces){shape=new THREE.BufferGeometry();shape.setAttribute('position',new THREE.Float32BufferAttribute(geom.mesh_vertices.flat(),3));shape.setIndex(geom.mesh_faces.flat());shape.computeVertexNormals();}
-          else if(geom.type==='sphere')shape=new THREE.SphereGeometry(geom.size[0],20,12);
-          else if(geom.type==='capsule')shape=new THREE.CapsuleGeometry(geom.size[0],geom.size[1]*2,6,16).rotateX(Math.PI/2);
-          else shape=geom.type==='cylinder'?new THREE.CylinderGeometry(geom.size[0],geom.size[0],geom.size[1]*2,24).rotateX(Math.PI/2):new THREE.BoxGeometry(...geom.size.map(n=>n*2) as [number,number,number]);
-          const material=new THREE.MeshStandardMaterial({color:new THREE.Color(...geom.color.slice(0,3) as [number,number,number]),opacity:geom.color[3]??1,transparent:(geom.color[3]??1)<1,roughness:.65,metalness:geom.name.includes('rail')||geom.name==='shaft'?.6:.15});
+          if(geom.type==='mesh'&&mVerts&&mFaces&&mFaces.length){shape=new THREE.BufferGeometry();shape.setAttribute('position',new THREE.Float32BufferAttribute(mVerts.flat(),3));shape.setIndex(mFaces.flat());shape.computeVertexNormals();}
+          else if(geom.type==='sphere')shape=new THREE.SphereGeometry(Math.max(0.002,geom.size[0]),20,12);
+          else if(geom.type==='capsule')shape=new THREE.CapsuleGeometry(Math.max(0.002,geom.size[0]),Math.max(0.002,geom.size[1]*2),6,16).rotateX(Math.PI/2);
+          else shape=geom.type==='cylinder'?new THREE.CylinderGeometry(Math.max(0.002,geom.size[0]),Math.max(0.002,geom.size[0]),Math.max(0.002,geom.size[1]*2),24).rotateX(Math.PI/2):new THREE.BoxGeometry(...geom.size.map(n=>Math.max(0.004,n*2)) as [number,number,number]);
+          const material=new THREE.MeshStandardMaterial({color:new THREE.Color(...geom.color.slice(0,3) as [number,number,number]),opacity:geom.color[3]??1,transparent:(geom.color[3]??1)<1,roughness:.52,metalness:geom.name.includes('rail')||geom.name==='shaft'||geom.type==='mesh'?.28:.12});
           mesh=new THREE.Mesh(shape,material);mesh.castShadow=true;mesh.receiveShadow=true;meshes.set(geom.name,mesh);scene.add(mesh);
           signatures.set(geom.name,signature);
           if(geom.name==='block'||geom.name.startsWith('object_')){
@@ -275,9 +325,23 @@ export default function Viewport({frame,compact=false,objects=[],selectedObjectI
         matrix.set(m[0],m[1],m[2],0,m[3],m[4],m[5],0,m[6],m[7],m[8],0,0,0,0,1);
         mesh.quaternion.setFromRotationMatrix(matrix);
       }
+      const key=(latest.current.sceneKey??'')+':'+(next?.embodiment??'');
+      if(next&&lastFramedKey!==key&&meshes.size>0){
+        lastFramedKey=key;
+        frameBounds.makeEmpty();
+        for(const [name,m] of meshes){
+          if(name.includes('wall')||name.includes('floor'))continue;
+          m.updateWorldMatrix(true,false);
+          frameBounds.expandByObject(m);
+        }
+        if(frameBounds.isEmpty()){
+          for(const m of meshes.values()){m.updateWorldMatrix(true,false);frameBounds.expandByObject(m);}
+        }
+        frameCamera(false);
+      }
       syncSelection();
     };
-    reset.current=(top)=>{camera.position.set(...(top?[0,-.001,1.85]:[1.2,-1.5,1.05]) as [number,number,number]);controls.target.set(0,0,.15);controls.update();};
+    reset.current=(top)=>frameCamera(top);
     const resize=new ResizeObserver(()=>{const {width,height}=el.getBoundingClientRect();if(width&&height){renderer.setSize(width,height);camera.aspect=width/height;camera.updateProjectionMatrix();}});resize.observe(el);
     let animation=0;
     const draw=()=>{
@@ -300,13 +364,13 @@ export default function Viewport({frame,compact=false,objects=[],selectedObjectI
       renderer.dispose();renderer.domElement.remove();update.current=()=>{};syncEditing.current=()=>{};reset.current=()=>{};
     };
   },[]);
-  useEffect(()=>update.current(frame),[frame]);
+  useEffect(()=>update.current(frame),[frame,meshLibrary,sceneKey]);
   useEffect(()=>syncEditing.current(),[objects,selectedObjectId,editing,disabled]);
 
   return <div className={'viewport '+(compact?'compact ':'')+(editing?'viewport-editing ':'')+(dragging?'viewport-dragging':'')}>
     <div ref={host} className="canvas-host" aria-label={editing?'Interactive 3D scene editor':'Interactive 3D replay of recorded MuJoCo geometry'} aria-describedby={editing?instructionsId:undefined}/>
     {failure&&<div className="viewport-error">{failure}</div>}
-    <div className="viewport-top"><span className="sim-tag"><span className="dot"/> MUJOCO <span className="separator">/</span> {frame?.embodiment==='franka-panda-v1'?'FRANKA PANDA':'CARTESIAN GRIPPER'}</span><span className="view-tag">{editing?'Edit scene':'Perspective'}</span></div>
+    <div className="viewport-top"><span className="sim-tag"><span className="dot"/> MUJOCO <span className="separator">/</span> {embodimentBadge(frame?.embodiment)}</span><span className="view-tag">{editing?'Edit scene':'Perspective'}</span></div>
     {editing&&selected&&<div className="viewport-selection" aria-live="polite">{selected.editable?<Move size={13}/>:<LockKeyhole size={13}/>}<strong>{selected.label}</strong><span>{disabled?'Updating scene…':dragging?'Release to apply':selected.editable?'Drag an axis to move':'Fixed object'}</span></div>}
     <div className="viewport-bottom"><span><span className="axis x">X</span><span className="axis y">Y</span><span className="axis z">Z</span><span className="orbit-hint">Drag to orbit · Scroll to zoom</span></span><div className="view-buttons"><button title="Overhead view" aria-label="Overhead view" onClick={()=>reset.current(true)}><Scan size={16}/></button><button title="Reset view" aria-label="Reset view" onClick={()=>reset.current(false)}><RotateCcw size={16}/></button><button title="Fullscreen" aria-label="Fullscreen" onClick={()=>host.current?.parentElement?.requestFullscreen().catch(()=>{})}><Maximize2 size={16}/></button></div></div>
     {editing?<div className="viewport-edit-hint" id={instructionsId}>Select an object · Drag colored axes · Esc cancels</div>:<div className="scene-legend"><span><i className="legend-block"/> Target object</span><span><i className="legend-tray"/> Placement zone</span></div>}

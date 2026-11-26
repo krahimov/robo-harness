@@ -104,4 +104,76 @@ Overall success is computed from required outcomes, not accepted from a model-pr
 
 ## Extending toward in-context robotics models
 
-The initial bridge is state-based. Before connecting a vision-based ICL model, add its camera observations and supported sensorimotor demonstration format, context limits, and action representation. Keep model-specific preprocessing inside its adapter. Do not silently replace in-context conditioning with fine-tuning or an LLM-generated script.
+The v1 bridge above is state-based and single-step. For vision-based VLAs, chunked policy servers (LeRobot, OpenPI, GR00T), and fixed-weight in-context learning models, use the capability-negotiating **`robot-harness-v2`** protocol below.
+
+---
+
+## Universal Policy & ICL Protocol (`robot-harness-v2`)
+
+Configure `STUDIO_POLICY_V2_ENDPOINT` (and optionally `STUDIO_POLICY_V2_TOKEN`) on the backend server. A runnable template lives in `integrations/policy_v2/bridge_example.py`.
+
+### 1. Capability handshake
+
+```http
+GET /capabilities
+Authorization: Bearer <STUDIO_POLICY_V2_TOKEN, if set>
+```
+
+```json
+{
+  "protocol": "robot-harness-v2",
+  "model": "my-vla-or-icl-model",
+  "paradigm": "in-context",
+  "fixed_weights": true,
+  "action_space": "eef_abs",
+  "action_chunk_size": 8,
+  "execute_steps": 4,
+  "modalities": ["proprio", "cameras"],
+  "cameras": ["overview", "wrist"],
+  "supports_zero_demo": true,
+  "supports_language": true,
+  "supports_termination": true,
+  "max_demos": 4,
+  "max_context_frames": 128,
+  "max_delta_m": 0.08
+}
+```
+
+- `paradigm` must be one of `zero-shot`, `in-context`, `fine-tuned`, `hybrid`, or `agent-program` and is recorded in episode metadata so fine-tuned policies are never conflated with fixed-weight ICL.
+- `action_space` supports `eef_abs` (world-frame meters + optional `euler_xyz` + `gripper` in `[0, 1]`) and `eef_delta` (per-step delta from current EEF pose).
+- `action_chunk_size` / `execute_steps` allow receding-horizon chunk execution.
+
+### 2. Create episode session
+
+```http
+POST /sessions
+```
+
+Receives `{protocol, task, instructions, embodiment, frequency, context_strategy, demonstrations, observation}`. Demonstrations are pre-compiled by `studio.adapters.context_compiler` (`uniform` or `contact_aware`) to respect `max_context_frames` and include only the requested modalities/cameras.
+
+### 3. Act (single step or chunk)
+
+```http
+POST /sessions/{session_id}/act
+```
+
+Request: `{"observation": {"proprio": {...}, "state": {...}, "cameras": {"overview": "<b64-jpg>", "wrist": "<b64-jpg>"}}}`.
+
+Response:
+
+```json
+{
+  "actions": [
+    {"x": -0.22, "y": -0.08, "z": 0.18, "euler_xyz": [3.14159, 0, 0], "gripper": 0.0, "closed": false}
+  ],
+  "done": false
+}
+```
+
+Actions are validated and workspace/delta-clamped at the simulator boundary before execution; all clipping counts and raw predictions are preserved on the episode artifact. If `supports_termination` is true and `"done": true`, the runner stops the episode cleanly.
+
+### 4. Close session
+
+```http
+DELETE /sessions/{session_id}
+```

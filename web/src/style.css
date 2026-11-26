@@ -22,3 +22,15 @@
 .astra-run-details a{color:var(--green);display:inline-block;margin-top:8px}
 .astra-run-details pre{max-height:250px;overflow:auto;padding:12px;background:#edf1e8;color:#25332a;white-space:pre-wrap;overflow-wrap:anywhere}
 .astra-run-details code{overflow-wrap:anywhere}
+.preflight-modal{display:flex;flex-direction:column;gap:12px}
+.preflight-warnings{display:flex;flex-direction:column;gap:8px}
+.preflight-warning{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--border);font-size:.9rem}
+.preflight-warning.error{border-color:#d9534f}
+.preflight-warning.warning{border-color:#d89614}
+.preflight-demos{display:flex;flex-direction:column;gap:6px}
+.preflight-demo-row{display:flex;justify-content:space-between;gap:12px;font-size:.88rem;padding:6px 10px;border-radius:6px;background:rgba(127,127,127,.08)}
+.preflight-cameras{display:flex;flex-direction:column;gap:12px}
+.preflight-camera-pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.preflight-camera-pair figure{margin:0;display:flex;flex-direction:column;gap:4px}
+.preflight-camera-pair img{width:100%;border-radius:8px;border:1px solid var(--border);object-fit:contain;background:#111}
+.preflight-camera-pair figcaption{font-size:.8rem;opacity:.75}

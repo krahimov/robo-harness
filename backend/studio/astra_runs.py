@@ -32,8 +32,16 @@ def prepare(spec, prepared):
         raise ValueError('Astra supports up to eight final holdout episodes per run')
     if spec.stress_suite == 'pen-v1' and (prepared['task'].get('id') != 'pen-into-open-pouch' or not any(o.id=='pen' for o in spec.scene.objects)):
         raise ValueError('The pen stress suite requires the original pen task and fixture')
-    from studio.stress import CASES
-    count = len(CASES) if spec.stress_suite == 'pen-v1' else spec.episodes
+    from studio.stress import CASES, GENERAL_CASES
+    if spec.stress_suite == 'pen-v1':
+        count = len(CASES)
+        stress_cases = CASES
+    elif spec.stress_suite == 'general-v1':
+        count = len(GENERAL_CASES)
+        stress_cases = GENERAL_CASES
+    else:
+        count = spec.episodes
+        stress_cases = []
     excluded = {spec.scene.seed, *[d['scene']['seed'] for d in db.all_records('demo')]}
     for old in db.all_records('experiment'):
         excluded.update(old.get('holdout_seeds', []))
@@ -45,7 +53,7 @@ def prepare(spec, prepared):
             seeds.append(seed)
             excluded.add(seed)
     prepared['episodes'] = count
-    prepared['stress_cases'] = CASES if spec.stress_suite == 'pen-v1' else []
+    prepared['stress_cases'] = stress_cases
     from studio.adapters.astra_feedback import POLICY_SHA256
     prepared.update(mode='improve_program', max_attempts=spec.max_attempts,
         holdout_seeds=seeds, attempts=[], phase='queued', holdout_completed=0,
@@ -82,13 +90,14 @@ def persist_episode(run, artifact, phase, attempt, evaluate):
     return episode, verdict, state
 
 
-def execute_episode(experiment, scene, task, program, event):
+def execute_episode(experiment, scene, task, program, event, perturbation=None):
+    extra = {'perturbation': perturbation} if perturbation is not None else {}
     if experiment.get('feedback_mode') != 'checkpoints':
-        return astra.execute(scene,task,program,event)
+        return astra.execute(scene,task,program,event,**extra)
     from studio.adapters.astra_feedback import Feedback
     feedback=Feedback(scene,task,event,experiment.get('max_checkpoints',2),
         progress=lambda message:db.update('experiment',experiment['id'],message=message))
-    return astra.execute(scene,task,program,event,checkpoint=feedback)
+    return astra.execute(scene,task,program,event,checkpoint=feedback,**extra)
 
 
 def run(id, event):
@@ -152,11 +161,15 @@ def run(id, event):
         for index, seed in enumerate(experiment['holdout_seeds']):
             check_cancel(event)
             db.update('experiment', id, phase='holdout', message=f'Frozen program: final evaluation {index+1} of {len(experiment["holdout_seeds"])}')
-            holdout_scene,holdout_task=scene.model_copy(update={'seed':seed}),experiment['task']
+            holdout_scene,holdout_task,perturbation=scene.model_copy(update={'seed':seed}),experiment['task'],None
             if experiment.get('stress_cases'):
-                from studio.stress import case_scene
-                holdout_scene,holdout_task=case_scene(scene,experiment['task'],experiment['stress_cases'][index],seed)
-            artifact = execute_episode(experiment,holdout_scene,holdout_task,frozen,event)
+                if experiment.get('stress_suite') == 'general-v1':
+                    from studio.stress import general_case_world
+                    holdout_scene,holdout_task,perturbation=general_case_world(scene,experiment['task'],experiment['stress_cases'][index],seed)
+                else:
+                    from studio.stress import case_scene
+                    holdout_scene,holdout_task=case_scene(scene,experiment['task'],experiment['stress_cases'][index],seed)
+            artifact = execute_episode(experiment,holdout_scene,holdout_task,frozen,event,perturbation=perturbation)
             if experiment.get('stress_cases'):
                 artifact['stress_case']=experiment['stress_cases'][index]
             episode, verdict, state = persist_episode(experiment, artifact, 'holdout', None, save_evaluation)

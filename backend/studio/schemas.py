@@ -143,11 +143,12 @@ class ExperimentCreate(StrictModel):
     judge_id: str
     scene: Scene = Field(default_factory=Scene)
     episodes: int = Field(default=4, ge=1, le=24)
-    adapter: Literal["replay", "http", "icrt", "astra"] = "replay"
+    adapter: Literal["replay", "http", "icrt", "astra", "policy_v2", "hybrid_v2"] = "replay"
+    context_strategy: Literal["uniform", "contact_aware"] = "uniform"
     max_attempts: int = Field(default=3, ge=1, le=6)
     feedback_mode: Literal["none", "checkpoints"] = "none"
     max_checkpoints: int = Field(default=2, ge=1, le=3)
-    stress_suite: Literal["none", "pen-v1"] = "none"
+    stress_suite: Literal["none", "pen-v1", "general-v1"] = "none"
     horizon_steps: int | None = Field(default=None, ge=1, le=1200)
     task_id: str | None = Field(default=None, max_length=100)
     instructions: str = Field(default="Place the orange block inside the tray and release it.", max_length=4000)

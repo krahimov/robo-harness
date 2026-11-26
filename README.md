@@ -78,7 +78,62 @@ The two weight files total about 835 MiB, with additional space needed for depen
 
 ICRT receives side/wrist images and robot proprioception, not task text or judge decisions. Franka executes its position, rotation, and gripper predictions. Cartesian research mode projects away rotation and records that limitation. Demonstrations must match the selected embodiment. No fine-tuning occurs, and the adapter does not substitute replay when inference fails.
 
-The replay baseline selects the closest demonstrated starting position and replays absolute actions. It does not perform ICL. Use the [HTTP adapter contract](docs/adapter-protocol.md) for another actor. GEN-1.5 and S1 adapters are not included.
+The replay baseline selects the closest demonstrated starting position and replays absolute actions. It does not perform ICL. Use the [HTTP adapter contract](docs/adapter-protocol.md) for another actor (`robot-harness-v1` or the capability-negotiating **`robot-harness-v2`** protocol with multi-camera RGB, action chunking, contact-aware context compilation, and model termination). GEN-1.5 and S1 adapters are not included.
+
+## Control-plane v2, pre-flight audit & Agent-as-Teacher → Policy-as-Student
+
+- **Pre-flight sensorimotor audit (`POST /api/audit/preflight`)**: Inspect raw and exact `224×224` model-eye cropped camera frames, demonstration step-displacement stats, camera-mount version alignment, and contact-aware context compilation before running rollouts.
+- **Declarative stress suite (`general-v1`)**: Evaluate any adapter across six fixed physics/sensorimotor perturbations (`baseline`, `friction_low`, `friction_high`, `pose_shift`, `action_latency_2`, `proprio_noise`) through the engine-agnostic `WorldBackend` layer.
+- **LeRobot dataset export (`POST /api/datasets/export`)**: Export selected demonstrations or passing experiment episodes as portable `.zip` bundles (`meta/info.json`, `meta/episodes.jsonl`, `meta/tasks.jsonl`, `data/episode_*.jsonl`, optional camera frames).
+- **Agent-as-Teacher → Policy-as-Student (`Teacher → Student` tab)**: Uses Claude Code (`claude-opus-5-5` at `high` effort via your saved `claude` CLI login; no credentials read or stored) to analyze development-split failures, design physics-verified demonstration curricula & DAgger recoveries, export verified LeRobot datasets, and train Action-Chunking neural student policies (both Cartesian and articulated 6-DoF Franka Panda contact tasks) served via `integrations/policy_v2/student_server.py`. Trained checkpoints explicitly declare `paradigm: "fine-tuned"` and `fixed_weights: false`, keeping weight-updated policies strictly separate from fixed-weight ICL and trajectory replay. The measured results further down are for code scenes only; this fixture path (its corrective rollouts and dataset export included) has not been re-measured.
+- **System 2 + System 1 Hybrid Supervisor (`hybrid_v2`)**: Wraps `policy_v2` with deterministic stall, grasp-slip, and clipping-spike monitoring plus bounded recovery macros and structured `supervisor_trace` provenance.
+- **Photoreal Blender Trajectory Re-Rendering (`POST /api/blender/render-trajectory`)**: Re-renders MuJoCo episode trajectories through Blender with matched camera extrinsics/FOV and seeded lighting/PBR domain randomization presets.
+- **Real-Episode Ingestion & Portable Skill Packs (`/api/real-episodes`, `/api/skill-packs`)**: Import real-robot or external rollouts (including camera JPEGs) into the unified Judge/Review/Calibration workflow, and export/import portable Skill Packs bundling scene, task, judge rubric, replayed demonstrations, and LeRobot dataset.
+- **Articulated MuJoCo Fixtures & Oriented Colliders (`backend/studio/articulated.py`)**: Declarative sliding drawers, hinged lids, and quaternion-exact oriented box colliders for MuJoCo XML injection.
+
+```sh
+# Terminal 1: serve active trained student checkpoints over robot-harness-v2
+cd backend && .venv/bin/python ../integrations/policy_v2/student_server.py --port 8792
+
+# Terminal 2: launch Robot Harness Studio connected to the v2 policy server
+STUDIO_POLICY_V2_ENDPOINT=http://127.0.0.1:8792 python3 scripts/dev.py
+```
+
+## Teacher → Student on authored code scenes
+
+The **Teacher → Student** tab can also take a ready code-native Scene Builder scene as its source. The scene's own `step_control` is the scripted teacher, and the student is a small MLP that maps a time phase and the simulator's full position state (joint positions and the exact pose of every free object) to actuator commands. Every rollout runs in the sandbox subprocess.
+
+- **Actuator-only is required.** A scene whose controller changes any simulator state other than `data.ctrl` is blocked, and an episode with a detected write never counts as passed. A blocked scene comes with a fix request to paste into Scene Builder.
+- **A run needs real variation.** The harness moves free objects within the range you set. A scene where nothing differs between episodes is blocked, and only starts whose realized initial state is distinct are kept.
+- **The teacher must cope with the range and react to it.** Six test starts gate the run before any training.
+- **Four results on the same held-out starts:** the scripted teacher, open-loop replay of the nominal commands, a 1-demo student, and the best student. Open-loop replay is not ICL and not a learned policy. "Better than replay" requires a paired sign test (p below 0.05).
+- **No LLM is needed.** Choose the default plan (`planner: "default"`), or let Claude Code propose each iteration's plan.
+- **Limits.** The student reads privileged simulator state, not cameras; no sim-to-real claim is made. Its weights are trained, so this is separate from fixed-weight demonstration-conditioned inference. Code-scene students cannot be served over `robot-harness-v2` and are never activated. Their dataset archive is the project's own `robot-harness-vector-v1` layout, not LeRobot.
+
+Two example scenes meet the requirements: a two-axis gantry reach, and a Franka pick-and-place with finger-contact grasping. With the default plan, on starts that no setting was chosen on:
+
+| Scene | Runs (different seed salts) | Scripted teacher | Open-loop replay | 1-demo student | Best student | Verdict |
+|---|---|---|---|---|---|---|
+| Franka pick and place, ±5 cm, 16 held-out starts | 8 | 16/16 each | 3 to 7 of 16 | 0 or 1 of 16 | 16/16 in seven runs, 15/16 in one | `student_better` in all 8 |
+| Gantry reach, ±8 cm, 8 held-out starts | 4 | 8/8 each | 0 or 1 of 8 | 0 or 1 of 8 | 8/8 each | `student_better` in all 4 |
+
+An independent re-run on the final code with fresh seed salts (12 runs per scene, default plan) gave the same verdicts: pick and place 16/16 in all 12 against replay 1 to 7 of 16, and gantry 8/8 in all 12 against replay 0 to 2 of 8 (the 1-demo student also 0 to 2 of 8).
+
+- A pick-and-place run took 67 to 97 seconds, and 170 seconds in the one run that needed a second iteration. A gantry run took 8 to 11 seconds (31 seconds in the one re-run that needed a second iteration). All times are from a loaded laptop.
+- Before this, the pick-and-place student was unreliable: 1 of 8 default-plan runs ended `student_better`. The cause was training noise on the student's time input. The noise now goes on the state inputs only.
+
+Measured after that, with the limits they showed:
+
+- **Wider ranges improve across iterations and then plateau below the teacher.** On pick-and-place at ±25 cm, and at ±20 cm with ±45° yaw and friction ×0.5–1.5 (default plan, four seed salts, 24 held-out starts each), held-out passes went 49 → 69 → 71 of 96 and 31 → 65 → 71 of 96 over three iterations. Replay passed 0 to 2 of 24 and the scripted teacher 21 to 24. Most of the rise is more demonstrations. Summed over salts the kept students passed about 73%; single runs ranged from 16 to 21 of 24.
+- **Most of that shortfall was the control rate, not the student.** At 50 Hz the controller's own commands, played back on starts close to the robot base, failed on 5 of 5; at 100 Hz they passed. The scene check now tests this on its test starts and raises the rate when needed. With that, on fresh seed salts the kept students passed 82 of 96 (±25 cm) and 81 of 96 (yaw and friction) against 90 and 92 for the teacher, up from 70 of 96 on both. The two sets of runs use different starts; the paired offline measurement was 22 to 27 of 32 at 50 Hz against 28 of 32 at 100 Hz.
+- **The Claude planner did not beat the default plan.** On fresh seed salts its kept students passed 35 of 48 against 32 of 48 (±25 cm) and 15 of 24 against 17 of 24 (±20 cm with yaw and friction), both inside seed noise, and its runs took 1009 to 1706 seconds against 525 to 606 (656 against 436 in the independent re-run; the time follows the number of students a plan trains, not the LLM calls). Five of six of its written diagnoses matched the real failures; the remedies it chose did not help.
+- **Authored scenes: 34 of 41 reached an eligible state, and the student beat replay on 11 of the 17 runs that completed.** 21 were eligible as authored and 13 more after one to three follow-up rebuilds. Of the completed runs, 5 ended `no_difference` and 1 `replay_better`; 15 eligible scenes were not run.
+- **`student_better` means better than replay, not as good as the teacher.** It was returned for students at 6 and 7 of 16. The result now says when the student is below the scripted teacher.
+- What those runs changed: blockers for a failing, weak or too-fast controller and for invalid starts now come with a fix request that keeps the check thresholds; a revision whose task checks differ from its parent's is flagged; the six test starts stay the same for a data folder; and a scene where replay passes more test starts than its controller gets a warning. These changes have unit tests and were not re-measured on the authored scenes.
+
+See [Teacher → Student](docs/teacher-student.md) for the checks, the API, every measured number, what was tried and the limits.
+
+Fixture runs (block to tray, Franka pen into pouch) work as before. A run that is cancelled or fails no longer activates a checkpoint, a cancel during a Claude turn ends as `cancelled`, and runs stopped or left unfinished by a server stop are marked `interrupted`. A fixture run's closing message now states the measured held-out rates (it says "no gain" or "lower" when that is what was measured) instead of always saying "improved".
 
 ## Run Astra experiments
 

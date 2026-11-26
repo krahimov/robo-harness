@@ -84,10 +84,14 @@ def validate_targets(program, scene, task):
         raise ValueError('Unknown motion target; use an object ID, gripper, or a supplied goal')
 
 
-def execute(scene, task, program, event, checkpoint=None):
+def execute(scene, task, program, event, checkpoint=None, perturbation=None):
     """Return partial evidence on interruption or execution failure."""
     validate_targets(program, scene, task)
-    sim = make_simulator(scene)
+    if perturbation is not None:
+        from studio.adapters.world import make_world
+        sim = make_world(scene, perturbation=perturbation)
+    else:
+        sim = make_simulator(scene)
     frames, actions = [sim.snapshot()], []
     error = None
     error_type = None

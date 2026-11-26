@@ -14,11 +14,12 @@ from pydantic import Field, ValidationError, model_validator
 
 from studio import storage as db
 from studio.authoring import SceneProgram
+from studio.general_world import GENERAL_EMBODIMENTS, GeneralWorldProgram
 from studio.schemas import Color, StrictModel
 
 
 Vector = Annotated[list[float], Field(min_length=3, max_length=3)]
-PositiveVector = Annotated[list[Annotated[float, Field(gt=0, le=.8)]], Field(min_length=3, max_length=3)]
+PositiveVector = Annotated[list[Annotated[float, Field(gt=0, le=4.0)]], Field(min_length=3, max_length=3)]
 
 
 class SceneEdit(StrictModel):
@@ -46,6 +47,13 @@ def validation_message(exc):
 
 
 def source_program(scene):
+    if scene.get("embodiment") in GENERAL_EMBODIMENTS:
+        source = deepcopy((scene.get("blender") or {}).get("program") or scene.get("spec") or scene.get("parent_program"))
+        if not source:
+            raise ValueError("Generate a scene before selecting or editing its objects.")
+        source.pop("scene", None)
+        source.pop("waypoints", None)
+        return GeneralWorldProgram.model_validate(source)
     if scene.get("builder") == "blender":
         from studio.blender_schema import BlenderProgram
         source = (scene.get("blender") or {}).get("program") or scene.get("parent_program")
@@ -81,7 +89,19 @@ def _object(id, label, kind, position, size, geom_names, color=None, axes=None, 
 
 
 def scene_objects(scene):
+    if scene.get("builder") == "code" or scene.get("embodiment") == "code-world-v1":
+        return {"objects": [], "constraints": ["Code-native simulations are edited directly in the Code tab or via follow-up chat with the model."]}
     program = source_program(scene)
+    if isinstance(program, GeneralWorldProgram):
+        objects = []
+        for st in program.structures:
+            objects.append(_object("struct:" + st.name, st.name.replace("_", " "), "structure", st.position, st.size, ["struct_" + st.name], st.color))
+        for obj in program.dynamic_objects:
+            objects.append(_object("dyn:" + obj.id, obj.id.replace("_", " "), "movable", obj.position, obj.size, ["object_" + obj.id + "_geom"], obj.color))
+        for fx in program.articulated_fixtures:
+            geom_names = [f"{fx.name}_floor", f"{fx.name}_handle", f"{fx.name}_panel", f"{fx.name}_base_floor"]
+            objects.append(_object("fixture:" + fx.name, fx.name.replace("_", " "), fx.kind, fx.position, fx.size, geom_names, fx.color, resize=False))
+        return {"objects": objects, "constraints": ["Positions are world metres, Z up. Sizes are half-extents.", "Every edit creates a revision and re-simulates in MuJoCo."]}
     spec = program.scene
     z = .026
     if spec.conveyor:
@@ -137,6 +157,23 @@ def edited_program(scene, edit):
     if edit.color is not None and not selected["color_editable"]:
         raise ValueError("This object's material is fixed by the simulator.")
     data = program.model_dump()
+    if isinstance(program, GeneralWorldProgram):
+        kind, name = edit.object_id.split(":", 1)
+        if kind == "struct":
+            item = next(s for s in data["structures"] if s["name"] == name)
+        elif kind == "dyn":
+            item = next(o for o in data["dynamic_objects"] if o["id"] == name)
+        else:
+            item = next(f for f in data["articulated_fixtures"] if f["name"] == name)
+        for field in ("position", "size", "color"):
+            if getattr(edit, field) is not None:
+                item[field] = getattr(edit, field)
+        try:
+            result = GeneralWorldProgram.model_validate(data)
+        except ValueError as exc:
+            raise ValueError(validation_message(exc)) from None
+        changes = [verb for field, verb in (("position", "Moved"), ("size", "Resized"), ("color", "Recolored")) if getattr(edit, field) is not None]
+        return result, " and ".join(changes) + " " + selected["label"] + "."
     spec = data["scene"]
     if edit.object_id in {"cube", "tray"}:
         if edit.position is not None:
@@ -199,7 +236,11 @@ COMPONENTS = [
 
 
 def component_catalog(scene=None):
+    if scene and (scene.get("builder") == "code" or scene.get("embodiment") == "code-world-v1"):
+        return {"components": [], "constraints": ["Edit code directly in the Code tab or ask the model to add any robot, mechanism, or prop."]}
     program = source_program(scene) if scene else None
+    if isinstance(program, GeneralWorldProgram):
+        return {"components": [], "constraints": ["Ask the scene author to add rooms, shelves, stairs, articulated drawers, or objects to general 3D worlds."]}
     choices = []
     for component in COMPONENTS:
         reason = None

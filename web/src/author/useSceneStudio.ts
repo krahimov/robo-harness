@@ -1,10 +1,25 @@
 import {useEffect,useRef,useState} from 'react';
-import {api,type Artifact,type AuthoredScene,type AuthorStatus,type ReferenceImage,type SceneAsset,type SceneComponent,type SceneConfig,type TaskSpec} from '../types';
+import {api,type Artifact,type AuthoredScene,type AuthorProvider,type AuthorStatus,type ReferenceImage,type SceneAsset,type SceneComponent,type SceneConfig,type SceneEmbodiment,type TaskSpec} from '../types';
 import type {EditableSceneObject} from '../Viewport';
 
+export type TrajectoryRenderResult = {
+  render_id:string;
+  cameras:string[];
+  frame_count:number;
+  randomization:string;
+  blender_version?:string;
+  frames:{index:number;t:number;images:Record<string,string>}[];
+  bundle_url:string;
+};
+
 export const activeScene=(scene?:AuthoredScene)=>!!scene&&['queued','running'].includes(scene.status);
-const emptyConfig:SceneConfig={name:'Untitled scene',provider:'codex',builder:'blender',embodiment:'franka-panda-v1',taskId:'block-to-tray',measurements:[],assetIds:[],imageIds:[]};
-const configFrom=(scene:AuthoredScene):SceneConfig=>({name:scene.name,provider:scene.provider??'codex',builder:scene.builder??'mujoco',embodiment:scene.embodiment??scene.spec?.scene.embodiment??'cartesian-gripper-v1',taskId:scene.task_id??'',measurements:scene.measurements??[],assetIds:scene.asset_ids??[],imageIds:scene.image_ids});
+const savedProvider=():AuthorProvider=>{
+  const v=localStorage.getItem('studio.author.provider');
+  return v==='claude'||v==='codex'||v==='openai'?v:'claude';
+};
+const isGeneralEmbodiment=(emb?:string)=>emb==='code-world-v1'||emb==='unitree-g1-humanoid-v1'||emb==='unitree-go2-quadruped-v1'||emb==='franka-freeform-v1'||emb==='general-world-v1';
+const emptyConfig:SceneConfig={name:'Untitled scene',provider:savedProvider(),builder:'code',embodiment:'code-world-v1',taskId:'',measurements:[],assetIds:[],imageIds:[]};
+const configFrom=(scene:AuthoredScene):SceneConfig=>({name:scene.name,provider:scene.provider??savedProvider(),builder:scene.builder??'code',embodiment:scene.embodiment??scene.spec?.scene.embodiment??'code-world-v1',taskId:scene.task_id??'',measurements:scene.measurements??[],assetIds:scene.asset_ids??[],imageIds:scene.image_ids});
 const dataUrl=(file:File)=>new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=()=>reject(new Error('Could not read the file.'));reader.readAsDataURL(file);});
 
 export function useSceneStudio(){
@@ -28,6 +43,7 @@ export function useSceneStudio(){
   const [frameIndex,setFrameIndex]=useState(0);
   const [playing,setPlaying]=useState(false);
   const [editing,setEditing]=useState(true);
+  const [trajectoryRender,setTrajectoryRender]=useState<TrajectoryRenderResult>();
   const mounted=useRef(true);
   const selection=useRef(0);
   const currentId=useRef<string|undefined>(undefined);
@@ -40,7 +56,10 @@ export function useSceneStudio(){
   const selected=objects.find(item=>item.id===selectedId);
   const connection=author?.providers.find(item=>item.id===config.provider);
   const task=(current?.task_id===config.taskId?current.task:undefined)??tasks.find(item=>item.id===config.taskId);
-  const patchConfig=(patch:Partial<SceneConfig>)=>setConfig(previous=>({...previous,...patch}));
+  const patchConfig=(patch:Partial<SceneConfig>)=>{
+    if(patch.provider)localStorage.setItem('studio.author.provider',patch.provider);
+    setConfig(previous=>({...previous,...patch}));
+  };
   const remember=(scene:AuthoredScene)=>setScenes(previous=>[scene,...previous.filter(item=>item.id!==scene.id)]);
 
   async function perform(label:string,action:()=>Promise<void>){
@@ -58,11 +77,13 @@ export function useSceneStudio(){
     if(!mounted.current||token!==selection.current)return;
     setConversation(history.scenes);setArtifact(recording);setObjects(listed.objects);if(catalog)setComponents(catalog.components);
     setSelectedId(previous=>listed.objects.some(item=>item.id===previous)?previous:null);
+    // Auto-play animated recordings immediately so simulations never look frozen on frame 0
+    if(recording&&recording.frames.length>1){setEditing(false);setFrameIndex(0);setPlaying(true);}
   }
   async function selectScene(scene:AuthoredScene,keepPrompt=false){
     persistDraft();
     const token=++selection.current;currentId.current=scene.id;
-    setCurrent(scene);setConfig(configFrom(scene));setPlaying(false);setFrameIndex(0);setEditing(true);setError('');setNotice('');
+    setCurrent(scene);setConfig(configFrom(scene));setPlaying(false);setFrameIndex(0);setEditing(true);setError('');setNotice('');setTrajectoryRender(undefined);
     if(!keepPrompt)setPrompt(localStorage.getItem(draftKey(scene.id))??(scene.status==='draft'?scene.prompt:''));
     setArtifact(undefined);setObjects([]);setConversation([scene]);
     await loadSceneData(scene,token);
@@ -82,7 +103,23 @@ export function useSceneStudio(){
       finally{if(mounted.current)setLoading(false);}
     }
     load();
-    api<AuthorStatus>('/author/status').then(value=>{if(mounted.current)setAuthor(value);}).catch(()=>{});
+    api<AuthorStatus>('/author/status').then(value=>{
+      if(!mounted.current)return;
+      setAuthor(value);
+      setConfig(prev=>{
+        const next={...prev};
+        const currentProv=value.providers.find(p=>p.id===prev.provider);
+        if(!currentProv?.configured){
+          const claude=value.providers.find(p=>p.id==='claude'&&p.configured);
+          const fallback=claude??value.providers.find(p=>p.configured);
+          if(fallback)next.provider=fallback.id;
+        }
+        if(prev.builder==='blender'&&!value.blender?.configured&&!currentId.current){
+          next.builder='mujoco';
+        }
+        return next;
+      });
+    }).catch(()=>{});
     api<{components:SceneComponent[]}|SceneComponent[]>('/scene-components').then(value=>{if(mounted.current)setComponents(Array.isArray(value)?value:value.components);}).catch(()=>{});
     return()=>{mounted.current=false;selection.current++;};
   },[]);
@@ -109,23 +146,32 @@ export function useSceneStudio(){
   },[current?.id,running]);
   useEffect(()=>{
     if(!playing||!artifact)return;
-    const timer=setInterval(()=>setFrameIndex(index=>{if(index>=artifact.frames.length-1){setPlaying(false);return index;}return index+1;}),1000/artifact.frequency);
+    const timer=setInterval(()=>setFrameIndex(index=>index>=artifact.frames.length-1?0:index+1),1000/artifact.frequency);
     return()=>clearInterval(timer);
   },[playing,artifact]);
 
-  function newScene(){persistDraft();selection.current++;currentId.current=undefined;localStorage.removeItem('studio.author.scene');setCurrent(undefined);setConversation([]);setArtifact(undefined);setObjects([]);setSelectedId(null);setConfig({...emptyConfig,provider:config.provider});setPrompt('');setError('');setNotice('');setPlaying(false);setFrameIndex(0);setEditing(true);}
+  function newScene(){persistDraft();selection.current++;currentId.current=undefined;localStorage.removeItem('studio.author.scene');setCurrent(undefined);setConversation([]);setArtifact(undefined);setObjects([]);setSelectedId(null);setTrajectoryRender(undefined);setConfig({...emptyConfig,provider:config.provider,builder:'code',embodiment:config.embodiment});setPrompt('');setError('');setNotice('');setPlaying(false);setFrameIndex(0);setEditing(false);}
   async function saveDraft(){
-    const draft=await api<AuthoredScene>('/scenes',{name:config.name.trim()||'Untitled scene',prompt:prompt.trim(),provider:config.provider,builder:config.builder,embodiment:config.embodiment,task_id:config.taskId||null,measurements:config.measurements,asset_ids:config.assetIds,image_ids:config.imageIds,selected_object_id:selectedId,...(current?{parent_id:current.id}:{})});
+    const useCode=config.builder==='code'||isGeneralEmbodiment(config.embodiment);
+    const compatibleParent=current&&((current.builder==='code')===useCode)&&(isGeneralEmbodiment(current.embodiment)===isGeneralEmbodiment(config.embodiment))?current:undefined;
+    const draft=await api<AuthoredScene>('/scenes',{name:compatibleParent?config.name.trim()||'Untitled scene':prompt.trim().slice(0,48)||'Untitled scene',prompt:prompt.trim(),provider:config.provider,builder:useCode?'code':config.builder,embodiment:config.embodiment,task_id:useCode?null:(config.taskId||null),measurements:config.measurements,asset_ids:config.assetIds,image_ids:config.imageIds,selected_object_id:compatibleParent?selectedId:null,...(compatibleParent?{parent_id:compatibleParent.id}:{})});
     await acceptScene(draft);return draft;
   }
   async function send(){await perform('send',async()=>{
     if(!connection?.configured)throw new Error(connection?.message??'Check the author connection in settings.');
-    if(config.builder==='blender'&&!author?.blender?.configured)throw new Error(author?.blender?.message??'Blender is not ready. Check settings.');
     if(prompt.trim().length<3)throw new Error('Describe what you want to build or change.');
     const draft=await saveDraft();
     const queued=await api<AuthoredScene>('/scenes/'+draft.id+'/generate',{});
     remember(queued);setCurrent(queued);setPrompt('');localStorage.removeItem(draftKey(draft.id));setConversation(previous=>[...previous.filter(item=>item.id!==queued.id),queued]);
   });}
+  async function runCode(code:string){
+    if(!current)return;
+    await perform('run-code',async()=>{
+      const next=await api<AuthoredScene>('/scenes/'+current.id+'/run-code',{code});
+      await acceptScene(next,true);
+      setNotice('Ran your Python/MJCF code live in MuJoCo.');
+    });
+  }
   async function cancel(){if(current)await perform('cancel',async()=>{const next=await api<AuthoredScene>('/scenes/'+current.id+'/cancel',{});setCurrent(next);remember(next);setConversation(previous=>previous.map(item=>item.id===next.id?next:item));});}
   async function upload(files:File[]){await perform('upload',async()=>{
     if(files.length+config.imageIds.length>(author?.max_images??4))throw new Error('Attach up to four photos.');
@@ -136,10 +182,30 @@ export function useSceneStudio(){
     if(!file.name.toLowerCase().endsWith('.obj')||file.size>262144)throw new Error('Choose a geometry-only OBJ up to 256 KiB.');
     const asset=await api<SceneAsset>('/assets',{name:file.name,obj:await file.text()});setAssets(previous=>[asset,...previous]);setConfig(previous=>({...previous,assetIds:previous.assetIds.length<4?[...previous.assetIds,asset.id]:previous.assetIds}));
   });}
-  async function template(blender=false){await perform('template',async()=>{
-    const scene=await api<AuthoredScene>('/scenes/template?task_id='+encodeURIComponent(blender?'block-to-tray':config.taskId)+'&embodiment='+config.embodiment+'&builder='+(blender?'blender':'mujoco'),{});
-    await acceptScene(scene);setNotice('Example built and recorded. No model call was made.');
+  async function template(useCode=true,overrideEmbodiment?:SceneEmbodiment){await perform('template',async()=>{
+    const emb=overrideEmbodiment??config.embodiment;
+    const b=useCode?'code':'mujoco';
+    const scene=await api<AuthoredScene>('/scenes/template?task_id='+encodeURIComponent(useCode?'':config.taskId)+'&embodiment='+emb+'&builder='+b,{});
+    await acceptScene(scene);setNotice('Live MuJoCo simulation built from code. Press Play or edit in the Code tab.');
   });}
+  async function renderTrajectory(preset:'studio'|'warm_factory'|'cool_lab'|'randomized'='studio'){
+    if(!current?.artifact_id)return;
+    await perform('trajectory',async()=>{
+      const res=await api<TrajectoryRenderResult>('/blender/render-trajectory',{
+        artifact_id:current.artifact_id,
+        cameras:['overview'],
+        max_frames:6,
+        width:480,
+        height:360,
+        samples:8,
+        randomization:preset,
+        seed:42,
+        engine:'CYCLES',
+      });
+      setTrajectoryRender(res);
+      setNotice(`Rendered ${res.frame_count} photoreal Blender Cycles frames (${preset}).`);
+    });
+  }
   async function editObject(id:string,changes:{position?:number[];size?:number[];color?:number[]}){if(!current)return;await perform('edit',async()=>{
     const next=await api<AuthoredScene>('/scenes/'+current.id+'/edit',{object_id:id,...changes});await acceptScene(next,true);setSelectedId(id);
   });}
@@ -152,6 +218,6 @@ export function useSceneStudio(){
   async function refreshConnection(){await perform('connection',async()=>setAuthor(await api<AuthorStatus>('/author/status?refresh=true')));}
   function startPlayback(){setEditing(false);if(artifact&&frameIndex===artifact.frames.length-1)setFrameIndex(0);setPlaying(previous=>!previous);}
   function startEditing(){setPlaying(false);setFrameIndex(0);setEditing(true);}
-  return {author,scenes,current,conversation,references,tasks,assets,components,objects,config,prompt,artifact,selectedId,selected,busy,error,notice,loading,frameIndex,playing,editing,running,blocked,ready,connection,task,patchConfig,setPrompt,setSelectedId,setError,setNotice,setFrameIndex,setPlaying,setEditing,setTasks,perform,selectScene,acceptScene,newScene,saveDraft,send,cancel,upload,uploadMesh,template,editObject,insertComponent,importPackage,refreshConnection,startPlayback,startEditing};
+  return {author,scenes,current,conversation,references,tasks,assets,components,objects,config,prompt,artifact,selectedId,selected,busy,error,notice,loading,frameIndex,playing,editing,running,blocked,ready,connection,task,trajectoryRender,patchConfig,setPrompt,setSelectedId,setError,setNotice,setFrameIndex,setPlaying,setEditing,setTasks,perform,selectScene,acceptScene,newScene,saveDraft,send,runCode,cancel,upload,uploadMesh,template,renderTrajectory,editObject,insertComponent,importPackage,refreshConnection,startPlayback,startEditing};
 }
 export type SceneStudio=ReturnType<typeof useSceneStudio>;

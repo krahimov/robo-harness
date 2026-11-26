@@ -15,13 +15,15 @@ router = APIRouter(prefix="/api/comparisons")
 class Condition(StrictModel):
     name: str = Field(min_length=1, max_length=60)
     demo_ids: list[str] = Field(default_factory=list, max_length=8)
+    adapter: Literal["replay", "http", "icrt", "policy_v2", "hybrid_v2"] | None = None
+    context_strategy: Literal["uniform", "contact_aware"] = "uniform"
 
 
 class ComparisonCreate(StrictModel):
     name: str = Field(min_length=1, max_length=100)
     conditions: list[Condition] = Field(min_length=2, max_length=5)
     judge_id: str
-    adapter: Literal["replay", "http", "icrt"] = "replay"
+    adapter: Literal["replay", "http", "icrt", "policy_v2", "hybrid_v2"] = "replay"
     scene: Scene = Field(default_factory=lambda: Scene(seed=1000, variation=.04))
     episodes: int = Field(default=8, ge=1, le=24)
     horizon_steps: int = Field(default=180, ge=1, le=1200)
@@ -31,11 +33,11 @@ class ComparisonCreate(StrictModel):
     @model_validator(mode="after")
     def distinct_conditions(self):
         names = [c.name.strip() for c in self.conditions]
-        contexts = [tuple(c.demo_ids) for c in self.conditions]
+        fingerprints = [(c.adapter or self.adapter, c.context_strategy, tuple(c.demo_ids)) for c in self.conditions]
         if any(not name for name in names) or len(set(names)) != len(names):
             raise ValueError("Give every condition a distinct name")
-        if len(set(contexts)) != len(contexts):
-            raise ValueError("Use a different demonstration context for each condition")
+        if len(set(fingerprints)) != len(fingerprints):
+            raise ValueError("Use a different demonstration context, adapter, or context strategy for each condition")
         return self
 
 
@@ -111,9 +113,10 @@ def create_comparison(spec: ComparisonCreate):
         # Validate all conditions before saving or scheduling any of them.
         prepared = []
         for c in spec.conditions:
+            effective_adapter = c.adapter or spec.adapter
             payload = {"name": f"{spec.name} / {c.name}"[:100], "demo_ids": c.demo_ids,
-                "judge_id": spec.judge_id, "adapter": spec.adapter, "scene": spec.scene,
-                "episodes": spec.episodes, "instructions": spec.instructions, "horizon_steps":spec.horizon_steps}
+                "judge_id": spec.judge_id, "adapter": effective_adapter, "context_strategy": c.context_strategy,
+                "scene": spec.scene, "episodes": spec.episodes, "instructions": spec.instructions, "horizon_steps":spec.horizon_steps}
             if "task_id" in ExperimentCreate.model_fields:
                 payload["task_id"] = spec.task_id
             item = main.prepare_experiment(ExperimentCreate(**payload))
@@ -125,9 +128,14 @@ def create_comparison(spec: ComparisonCreate):
         for c, item in zip(spec.conditions, prepared):
             experiment_id = uuid.uuid4().hex
             experiments.append({**item, "id": experiment_id, "comparison_id": comparison_id})
-            conditions.append({**c.model_dump(), "experiment_id": experiment_id})
+            conditions.append({**c.model_dump(), "adapter": c.adapter or spec.adapter, "experiment_id": experiment_id})
+        cross_adapter = len({c["adapter"] for c in conditions}) > 1
         comparison = {**spec.model_dump(), "id": comparison_id, "seeds": seeds, "conditions": conditions,
-            "note": "Only context changes between conditions. Seeds differ from selected demonstration seeds; this does not establish independence from model pretraining."}
+            "note": (
+                "Conditions compare different adapters or context strategies on matched seeds. Keep paradigm provenance distinct."
+                if cross_adapter else
+                "Only context changes between conditions. Seeds differ from selected demonstration seeds; this does not establish independence from model pretraining."
+            )}
         persisted = db.save_many([("comparison", comparison), *[("experiment", e) for e in experiments]])
         try:
             for experiment in persisted[1:]:

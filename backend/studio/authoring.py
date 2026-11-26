@@ -21,6 +21,29 @@ MODEL = "gpt-6-astra"
 ENDPOINT = "https://api.openai.com/v1/responses"
 MAX_ROUNDS = 5
 MAX_BUILDS = 3
+# Code-native scenes must also pass the physics gate (studio.physics_audit), and
+# repairing a gate failure takes builds. In the gated benchmark one of five
+# passing Claude Opus 5.5 scenes passed on its fourth build, so code scenes get
+# five builds; the other scene languages keep three.
+CODE_MAX_ROUNDS = 8
+CODE_MAX_BUILDS = 5
+
+_NUMBER_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
+
+
+def number_word(value: int) -> str:
+    return _NUMBER_WORDS[value] if 0 <= value < len(_NUMBER_WORDS) else str(value)
+
+
+def build_budget(program_model=None) -> tuple[int, int]:
+    """(simulation builds, model turns) one authoring job may use for this kind of program."""
+    if getattr(program_model, "__name__", "") == "CodeWorldProgram":
+        return CODE_MAX_BUILDS, CODE_MAX_ROUNDS
+    return MAX_BUILDS, MAX_ROUNDS
+
+
+def build_limit_message(max_builds: int) -> str:
+    return f"The scene still needs work after {number_word(max_builds)} simulation attempts. Revise the brief and retry."
 
 
 class SceneProgram(StrictModel):
@@ -131,6 +154,17 @@ scripted authoring output, not evidence of in-context robot learning.
 """
 
 
+_BUDGET_SENTENCE = "You have at most three simulation builds and five model turns."
+
+
+def _with_budget(instructions: str, max_builds: int, max_rounds: int) -> str:
+    """The instructions with the build and turn budget this job really has."""
+    return instructions.replace(
+        _BUDGET_SENTENCE,
+        f"You have at most {number_word(max_builds)} simulation builds and {number_word(max_rounds)} model turns.",
+    )
+
+
 def author_scene(draft: dict, parent_program: dict | None, progress: Callable,
                  event: threading.Event, *, client_factory=httpx.Client, program_model=SceneProgram, compiler=None, extra_instructions=""):
     key = api_key()
@@ -149,12 +183,14 @@ def author_scene(draft: dict, parent_program: dict | None, progress: Callable,
     latest = None
     last_build_failed = False
     builds = 0
+    max_builds, max_rounds = build_budget(program_model)
+    instructions = _with_budget(AUTHOR_INSTRUCTIONS, max_builds, max_rounds) + "\n" + extra_instructions
     total_usage = {"input_tokens": 0, "output_tokens": 0}
     progress("Reading the scene brief and photo references.")
     with client_factory(timeout=httpx.Timeout(180, connect=15), headers={"Authorization": f"Bearer {key}"}) as client:
-        for turn in range(MAX_ROUNDS):
+        for turn in range(max_rounds):
             check_cancel(event)
-            payload = {"model": MODEL, "instructions": AUTHOR_INSTRUCTIONS+"\n"+extra_instructions, "input": conversation,
+            payload = {"model": MODEL, "instructions": instructions, "input": conversation,
                 "tools": tools, "parallel_tool_calls": False, "reasoning": {"effort": "medium"},
                 "store": False, "include": ["reasoning.encrypted_content"], "max_output_tokens": 10000}
             try:
@@ -205,8 +241,8 @@ def author_scene(draft: dict, parent_program: dict | None, progress: Callable,
             call = calls[0]
             if call.get("name") != "simulate_scene" or not call.get("call_id"):
                 raise AuthorError("Astra requested an unsupported authoring tool.")
-            if builds >= MAX_BUILDS:
-                raise AuthorError("The scene still needs work after three simulation attempts. Revise the brief and retry.")
+            if builds >= max_builds:
+                raise AuthorError(build_limit_message(max_builds))
             builds += 1
             progress(f"Building and running scene candidate {builds}.")
             camera_content = []
@@ -250,6 +286,6 @@ def author_scene(draft: dict, parent_program: dict | None, progress: Callable,
             conversation.append({"type": "function_call_output", "call_id": call["call_id"], "output": json.dumps(report)})
             if camera_content:
                 conversation.append({"role": "user", "content": camera_content})
-            if builds == MAX_BUILDS:
+            if builds == max_builds:
                 conversation.append({"role": "user", "content": "No simulation builds remain. Finish with an honest summary of the latest valid scene and its measured limitations."})
     raise AuthorError("Astra reached the authoring turn limit. Revise the request and retry.")

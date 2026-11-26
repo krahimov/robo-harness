@@ -67,7 +67,7 @@ class HTTPModel:
             self.client.close()
 
 
-def build_model(adapter, demonstrations, observation, task, instructions, simulator, horizon_steps=None):
+def build_model(adapter, demonstrations, observation, task, instructions, simulator, horizon_steps=None, context_strategy="uniform"):
     if adapter == "replay":
         implementation = ReplayModel
     elif adapter == "http":
@@ -75,18 +75,29 @@ def build_model(adapter, demonstrations, observation, task, instructions, simula
     elif adapter == "icrt":
         from studio.adapters.icrt import ICRTModel
         implementation = ICRTModel
+    elif adapter == "policy_v2":
+        from studio.adapters.policy_v2 import PolicyV2Model
+        implementation = PolicyV2Model
+    elif adapter == "hybrid_v2":
+        from studio.adapters.hybrid_v2 import HybridV2Model
+        implementation = HybridV2Model
     else:
         raise ValueError("Unknown robotics model adapter")
     return implementation(demonstrations=demonstrations, observation=observation, task=task,
-        instructions=instructions, simulator=simulator, horizon_steps=horizon_steps)
+        instructions=instructions, simulator=simulator, horizon_steps=horizon_steps,
+        context_strategy=context_strategy)
 
 
 def adapter_statuses():
-    from studio.adapters.icrt import status
+    from studio.adapters.icrt import status as icrt_status
+    from studio.adapters.policy_v2 import status as policy_v2_status
+    from studio.adapters.hybrid_v2 import status as hybrid_v2_status
     from studio.author_providers import codex_status
     return [{"id": "astra", "name": "GPT-6 Astra · motion programs", "type": "model", "ready": codex_status()["configured"],
              "supports_zero_demo": True, "supports_comparisons": False, "setup": "Sign in with codex login on the backend machine",
              "description": "State-assisted Franka motion programs with bounded development revisions and frozen holdouts. Uses initial RGB and sampled demonstration states/actions through your Codex subscription."},{"id": "replay", "name": "Nearest-demonstration replay", "type": "model", "ready": True,
              "supports_zero_demo": False, "description": "Replays a selected trajectory without adaptation; not an ICL model."},
-        {"id": "http", "name": "Robotics model endpoint", "type": "model", "ready": bool(os.environ.get("STUDIO_ROBOT_ENDPOINT")),
-             "supports_zero_demo": True, "description": "External robot-harness-v1 state/action endpoint; vendor adapter required."}, status()]
+        policy_v2_status(),
+        hybrid_v2_status(),
+        {"id": "http", "name": "Robotics model endpoint (v1)", "type": "model", "ready": bool(os.environ.get("STUDIO_ROBOT_ENDPOINT")),
+             "supports_zero_demo": True, "description": "Legacy robot-harness-v1 state/action endpoint; vendor adapter required."}, icrt_status()]

@@ -12,10 +12,32 @@ from studio import storage as db
 from studio.authoring import MODEL, AuthorError, AuthorCancelled, SceneProgram, author_scene, compile_program
 from studio.images import MAX_IMAGE_BYTES, MAX_IMAGES, save_image, image_path
 from studio.schemas import StrictModel, Promotion, Scene
-from studio.author_providers import Provider, connection_status, default_provider, provider_status, refresh_codex_status
+from studio.author_providers import (
+    Provider, connection_status, default_provider, provider_model_and_source,
+    provider_status, refresh_claude_status, refresh_codex_status,
+)
+from studio.code_world import (
+    CODE_WORLD_INSTRUCTIONS, CodeWorldProgram, code_example_template, compile_code_world,
+)
+from studio.general_world import (
+    GENERAL_EMBODIMENTS, GENERAL_WORLD_RULES, GeneralWorldProgram,
+    compile_general_world, franka_pen_bag_template, general_world_template,
+    humanoid_workshop_template, quadruped_course_template,
+)
 from studio.task_api import get_task
 from studio.assets import mesh_data, public_asset
 from studio import scene_editing
+
+SceneEmbodiment = Literal[
+    "code-world-v1",
+    "cartesian-gripper-v1",
+    "franka-panda-v1",
+    "franka-freeform-v1",
+    "unitree-g1-humanoid-v1",
+    "unitree-go2-quadruped-v1",
+    "general-world-v1",
+]
+SceneBuilderKind = Literal["code", "mujoco", "blender"]
 
 router = APIRouter(prefix="/api")
 pool: ThreadPoolExecutor | None = None
@@ -60,8 +82,8 @@ class SceneDraft(StrictModel):
     image_ids: list[str] = Field(default_factory=list, max_length=MAX_IMAGES)
     parent_id: str | None = None
     provider: Provider | None = None
-    builder: Literal['mujoco','blender'] = 'mujoco'
-    embodiment: Literal["cartesian-gripper-v1", "franka-panda-v1"] = "cartesian-gripper-v1"
+    builder: SceneBuilderKind = "mujoco"
+    embodiment: SceneEmbodiment = "cartesian-gripper-v1"
     task_id: str | None = Field(default=None, max_length=100)
     measurements: list[Measurement] = Field(default_factory=list, max_length=8)
     asset_ids: list[str] = Field(default_factory=list, max_length=4)
@@ -82,6 +104,7 @@ class SceneDraft(StrictModel):
 def author_status(refresh: bool = False):
     if refresh:
         refresh_codex_status()
+        refresh_claude_status()
     from studio.blender_adapter import status
     return {"model": MODEL, **connection_status(), "max_images": MAX_IMAGES, "max_image_bytes": MAX_IMAGE_BYTES, "blender":status()}
 
@@ -132,13 +155,17 @@ def create_scene(spec: SceneDraft):
         if spec.selected_object_id not in {o["id"] for o in scene_editing.scene_objects(parent)["objects"]}:
             raise HTTPException(422, "The selected object is not in the parent revision.")
     assets = [public_asset(mesh_data(id)) for id in spec.asset_ids]
+    selected_provider = spec.provider or default_provider()
+    model_name, source_name = provider_model_and_source(selected_provider)
+    freeform = spec.builder == "code" or spec.embodiment in GENERAL_EMBODIMENTS or spec.embodiment == "code-world-v1"
     return db.save("scene", {**spec.model_dump(), "name": spec.name.strip(), "prompt": spec.prompt.strip(),
-        "task": task, "task_snapshot_locked": locked_task, "assets": assets,
-        "task_id": parent.get("task_id") if locked_task else spec.task_id,
-        "provider": spec.provider or default_provider(),
+        "task": None if freeform else task,
+        "task_snapshot_locked": False if freeform else locked_task, "assets": assets,
+        "task_id": None if freeform else (parent.get("task_id") if locked_task else spec.task_id),
+        "provider": selected_provider,
         "root_id": (parent.get("root_id") or parent["id"]) if parent else None,
         "parent_program": ((parent.get('blender') or {}).get('program') if spec.builder=='blender' else None) or parent.get("spec") or parent.get("parent_program") if parent else None,
-        "status": "draft", "model": MODEL, "progress": [], "source": "astra"})
+        "status": "draft", "model": model_name, "progress": [], "source": source_name})
 
 
 def conveyor_program():
@@ -151,7 +178,34 @@ def conveyor_program():
 
 
 @router.post("/scenes/template", status_code=201)
-def template(task_id: str | None = None, embodiment: Literal["cartesian-gripper-v1", "franka-panda-v1"] = "cartesian-gripper-v1", builder: Literal['mujoco','blender']='mujoco'):
+def template(task_id: str | None = None, embodiment: SceneEmbodiment = "cartesian-gripper-v1", builder: SceneBuilderKind = "mujoco"):
+    if builder == "code":
+        # Every built-in code example passes the physics gate it is verified with (see code_world.CODE_EXAMPLE_TEMPLATES).
+        program = code_example_template(embodiment)
+        spec, artifact, verification = compile_code_world(program, embodiment=program.embodiment)
+        return db.save("scene", {"name": spec["name"], "prompt": "Built-in code example: " + spec["name"], "image_ids": [],
+            "parent_id": None, "root_id": None, "status": "ready", "source": "template", "model": None,
+            "task_id": None, "task": artifact["task"], "measurements": [], "asset_ids": [],
+            "embodiment": program.embodiment, "builder": "code", "blender": None,
+            "progress": [{"message": f"Executed {spec['name']} in isolated MuJoCo code sandbox."}],
+            "spec": spec, "artifact_id": db.write_artifact(artifact), "verification": verification,
+            "summary": spec["name"] + ". Simulated live in MuJoCo from Python/MJCF code. Open the Code tab to inspect or edit."})
+    if embodiment in GENERAL_EMBODIMENTS:
+        program = (
+            humanoid_workshop_template() if embodiment == "unitree-g1-humanoid-v1"
+            else quadruped_course_template() if embodiment == "unitree-go2-quadruped-v1"
+            else franka_pen_bag_template() if embodiment == "franka-freeform-v1"
+            else general_world_template()
+        )
+        spec, artifact, verification = compile_general_world(program, embodiment=embodiment, render_blender=(builder == "blender"))
+        blender = artifact.get("blender")
+        return db.save("scene", {"name": spec["name"], "prompt": "Built-in example: " + spec["name"], "image_ids": [],
+            "parent_id": None, "root_id": None, "status": "ready", "source": "template", "model": None,
+            "task_id": None, "task": artifact["task"], "measurements": [], "asset_ids": [],
+            "embodiment": embodiment, "builder": builder, "blender": blender,
+            "progress": [{"message": f"Simulated {spec['name']} ({embodiment}) in MuJoCo" + (" and rendered in Blender." if blender else ".")}],
+            "spec": spec, "artifact_id": db.write_artifact(artifact), "verification": verification,
+            "summary": spec["name"] + ". Simulated in MuJoCo without an AI call. Inspect the 3D scene and Blender render."})
     task = get_task(task_id) if task_id else None
     program = SceneProgram(name=task["name"], description=task["description"], assumptions=["Built-in teacher motion for the selected human task. No model was called."], scene=Scene.model_validate(task.get("suggested_scene", {}))) if task else conveyor_program()
     if builder=='blender':
@@ -202,16 +256,23 @@ def run_scene_edit(id, program, event):
             if event.is_set():
                 return
             child = db.update("scene", id, status="running")
-        progress("Compiling your edit and recording the teacher in MuJoCo.")
-        scene_editing.task_is_preserved(child, program)
-        if child.get("builder") == "blender":
-            from studio.blender_adapter import compile_blender
-            spec, artifact, verification = compile_blender(program, child.get("task"), child.get("embodiment"), event=event, progress=progress)
+        progress("Compiling your edit and recording the simulation in MuJoCo.")
+        if child.get("embodiment") in GENERAL_EMBODIMENTS or isinstance(program, GeneralWorldProgram):
+            spec, artifact, verification = compile_general_world(
+                program, child.get("task"), child.get("embodiment"),
+                render_blender=(child.get("builder") == "blender"), event=event, progress=progress
+            )
+            asset_ids = []
         else:
-            spec, artifact, verification = compile_program(program, child.get("task"), child.get("embodiment"))
-        if child.get("task") and artifact["task"] != child["task"]:
-            raise ValueError("The compiler changed the saved task. The parent revision is unchanged.")
-        asset_ids = list(dict.fromkeys(p["asset_id"] for p in spec["scene"]["props"] if p.get("asset_id")))
+            scene_editing.task_is_preserved(child, program)
+            if child.get("builder") == "blender":
+                from studio.blender_adapter import compile_blender
+                spec, artifact, verification = compile_blender(program, child.get("task"), child.get("embodiment"), event=event, progress=progress)
+            else:
+                spec, artifact, verification = compile_program(program, child.get("task"), child.get("embodiment"))
+            if child.get("task") and artifact["task"] != child["task"]:
+                raise ValueError("The compiler changed the saved task. The parent revision is unchanged.")
+            asset_ids = list(dict.fromkeys(p["asset_id"] for p in spec["scene"]["props"] if p.get("asset_id")))
         with job_lock:
             if event.is_set():
                 raise AuthorCancelled("Scene edit cancelled.")
@@ -285,6 +346,19 @@ def insert_scene_component(id: str, request: scene_editing.ComponentInsert):
     return queue_scene_edit(parent, program, summary)
 
 
+def is_code_scene(draft) -> bool:
+    return draft.get("builder") == "code" or draft.get("embodiment") == "code-world-v1"
+
+
+def author_label(draft, provider) -> str:
+    """The author named on the queue line, with the reasoning effort the job really runs at."""
+    if provider != "claude":
+        return "GPT-6 Astra"
+    from studio.claude_provider import CLAUDE_EFFORT, SCENE_AUTHOR_EFFORT
+    # Code scenes are written by the direct Python author at SCENE_AUTHOR_EFFORT; every other Claude job uses CLAUDE_EFFORT.
+    return f"Claude Opus 5.5 ({SCENE_AUTHOR_EFFORT if is_code_scene(draft) else CLAUDE_EFFORT} effort)"
+
+
 def run_author(id, event):
     def progress(message):
         with job_lock:
@@ -303,12 +377,32 @@ def run_author(id, event):
             # receives the bounded lineage and concrete selected-object data.
             draft = {**draft, "prompt": draft["prompt"] + context}
         options={}
-        if draft.get('builder')=='blender':
+        is_code = is_code_scene(draft)
+        if is_code:
+            options = {
+                "program_model": CodeWorldProgram,
+                "extra_instructions": CODE_WORLD_INSTRUCTIONS,
+                "compiler": lambda program, task=None, embodiment=None: compile_code_world(
+                    program, task, embodiment or draft.get("embodiment"),
+                    event=event, progress=progress
+                ),
+            }
+        elif draft.get("embodiment") in GENERAL_EMBODIMENTS:
+            want_blender = draft.get("builder") == "blender"
+            options = {
+                "program_model": GeneralWorldProgram,
+                "extra_instructions": GENERAL_WORLD_RULES,
+                "compiler": lambda program, task=None, embodiment=None: compile_general_world(
+                    program, task, embodiment or draft.get("embodiment"),
+                    render_blender=want_blender, event=event, progress=progress
+                ),
+            }
+        elif draft.get('builder')=='blender':
             from studio.blender_adapter import compile_blender
             from studio.blender_schema import BlenderProgram, BLENDER_RULES
             options={'program_model':BlenderProgram,'extra_instructions':BLENDER_RULES,
                 'compiler':lambda program,task=None,embodiment=None:compile_blender(program,task,embodiment,event=event,progress=progress)}
-        if draft.get("task_snapshot_locked"):
+        if draft.get("task_snapshot_locked") and not is_code and draft.get("embodiment") not in GENERAL_EMBODIMENTS:
             compiler = options.get("compiler") or compile_program
             def compile_revision(program, task=None, embodiment=None):
                 selected = program.model_copy(update={"scene": Scene.model_validate({**program.scene.model_dump(), "embodiment": embodiment or program.scene.embodiment})})
@@ -325,7 +419,11 @@ def run_author(id, event):
                     raise AuthorError("The compiler changed the saved task. Revise the scene without changing its destination or requirements.")
                 return result
             options["compiler"] = compile_revision
-        if (draft.get("provider") or "openai") == "codex":
+        provider = draft.get("provider") or "openai"
+        if provider == "claude":
+            from studio.claude_provider import author_scene_claude
+            result = author_scene_claude(draft, draft.get("parent_program"), progress, event, **options)
+        elif provider == "codex":
             from studio.codex_author import author_scene_codex
             result = author_scene_codex(draft, draft.get("parent_program"), progress, event,**options)
         else:
@@ -333,13 +431,14 @@ def run_author(id, event):
         with job_lock:
             if event.is_set():
                 return
-            if draft.get("task_snapshot_locked") and result["artifact"]["task"] != draft["task"]:
+            if draft.get("task_snapshot_locked") and draft.get("embodiment") not in GENERAL_EMBODIMENTS and result["artifact"]["task"] != draft["task"]:
                 scene_editing.discard_edit_candidate(result["artifact"])
                 raise AuthorError("The generated scene changed the saved task. Its parent revision is unchanged.")
             result["task"] = result["artifact"]["task"]
             if result['artifact'].get('blender'):
                 result['blender']=result['artifact']['blender']
-                asset_ids=list(dict.fromkeys(p['asset_id'] for p in result['spec']['scene']['props'] if p.get('asset_id')))
+                props = (result['spec'].get('scene') or {}).get('props') or []
+                asset_ids=list(dict.fromkeys(p['asset_id'] for p in props if p.get('asset_id')))
                 result.update(asset_ids=asset_ids,assets=[public_asset(mesh_data(key)) for key in asset_ids])
             artifact_id = db.write_artifact(result.pop("artifact"))
             db.update("scene", id, **result, artifact_id=artifact_id, status="ready", error=None)
@@ -378,8 +477,11 @@ def generate_scene(id: str):
             raise HTTPException(409, "The scene author has four pending jobs. Wait for one to finish.")
         event = threading.Event()
         jobs[id] = event
-        scene = db.update("scene", id, status="queued", model=MODEL, source="astra", error=None,
-            progress=[{"message": f"Queued for GPT-6 Astra through {connection['name']}."}])
+        selected_provider = draft.get("provider") or "openai"
+        model_name, source_name = provider_model_and_source(selected_provider)
+        label = author_label(draft, selected_provider)
+        scene = db.update("scene", id, status="queued", model=model_name, source=source_name, error=None,
+            progress=[{"message": f"Queued for {label} through {connection['name']}."}])
         pool.submit(run_author, id, event)
         return scene
 
@@ -392,6 +494,53 @@ def cancel_scene(id: str):
             jobs[id].set()
             return db.update("scene", id, status="cancelled", error="Generation cancelled. Your brief and references are saved.")
         return scene
+
+
+class CodeRunRequest(StrictModel):
+    code: str = Field(min_length=20, max_length=55000)
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    description: str | None = Field(default=None, min_length=1, max_length=2000)
+
+
+@router.post("/scenes/{id}/run-code", status_code=201)
+def run_code_revision(id: str, request: CodeRunRequest):
+    parent = db.get("scene", id)
+    if parent["status"] in {"running", "queued"}:
+        raise HTTPException(409, "Wait for generation to finish before editing code.")
+    program = CodeWorldProgram(
+        name=(request.name or parent["name"]).strip(),
+        description=(request.description or (parent.get("spec") or {}).get("description") or "Manual MuJoCo code revision.").strip(),
+        assumptions=(parent.get("spec") or {}).get("assumptions") or ["Edited directly in the Code tab."],
+        embodiment=parent.get("embodiment") or "code-world-v1",
+        code=request.code,
+    )
+    try:
+        spec, artifact, verification = compile_code_world(program, embodiment=program.embodiment)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return db.save("scene", {
+        "name": spec["name"],
+        "prompt": "Manual code edit",
+        "image_ids": parent.get("image_ids", []),
+        "parent_id": id,
+        "root_id": parent.get("root_id") or id,
+        "status": "ready",
+        "source": "manual",
+        "model": None,
+        "provider": parent.get("provider"),
+        "builder": "code",
+        "blender": None,
+        "task_id": None,
+        "task": artifact["task"],
+        "measurements": parent.get("measurements", []),
+        "asset_ids": [],
+        "embodiment": program.embodiment,
+        "progress": [{"message": "Executed your edited Python/MJCF code in MuJoCo."}],
+        "spec": spec,
+        "artifact_id": db.write_artifact(artifact),
+        "verification": verification,
+        "summary": "Executed edited MuJoCo code. Inspect the live 3D simulation and state checks.",
+    })
 
 
 @router.post("/scenes/{id}/preview", status_code=201)
@@ -423,8 +572,8 @@ def record_scene(id: str, spec: Promotion):
             return db.get("demo", scene["demo_id"])
         artifact = db.read_artifact(scene["artifact_id"])
         demo = store_demo(spec.name, scene["spec"]["scene"], artifact,
-            "scene_author" if scene["source"] == "astra" else scene["source"],
-            waypoints=scene["spec"]["waypoints"], source_scene_id=id, author_model=scene.get("model"),
+            "scene_author" if scene["source"] in {"astra", "claude"} else scene["source"],
+            waypoints=scene["spec"].get("waypoints"), source_scene_id=id, author_model=scene.get("model"),
             author_provider=scene.get("provider"), reference_image_ids=scene["image_ids"], task_id=scene.get("task_id"), task=artifact.get("task"))
         db.update("scene", id, demo_id=demo["id"])
         return demo
