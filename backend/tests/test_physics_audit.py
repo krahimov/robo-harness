@@ -247,16 +247,19 @@ def test_gate_judge_that_edits_state_and_controller_that_edits_the_model_fail():
 # An audit that cannot run is unknown, never pass
 # ---------------------------------------------------------------------------
 
-def test_gate_reports_unknown_when_the_scene_is_too_large_for_the_write_audit():
+def test_gate_audits_a_scene_with_more_actuators_than_a_vector_policy_can_drive():
+    """Humanoids with hands have more than 64 actuators. The size limit belongs to the student, not to the audit."""
     joints = "".join(f'<body name="b{i}" pos="{0.1 * i} 1 0.1"><joint name="j{i}" type="slide" axis="0 0 1" damping="5"/><geom type="sphere" size="0.02" rgba="1 0 0 1" mass="0.1"/></body>' for i in range(66))
     motors = "".join(f'<motor name="m{i}" joint="j{i}"/>' for i in range(66))
     xml = ram_xml(extra=joints).replace("</actuator>", motors + "</actuator>")
     verification, outcomes = gate(scene_code(xml))
-    check = outcomes[CHECK_ACTUATORS]
-    assert check["status"] == "unknown"
-    assert "could not check for simulator-state writes" in check["explanation"] and "limits" in check["explanation"]
-    assert outcomes[CHECK_PENETRATION]["status"] == "pass"  # the replay does not depend on the rollout runner
-    assert verification["status"] == "needs_review"
+    assert outcomes[CHECK_ACTUATORS]["status"] == "pass", outcomes[CHECK_ACTUATORS]
+    assert "changed nothing but `data.ctrl`" in outcomes[CHECK_ACTUATORS]["explanation"]
+    assert outcomes[CHECK_PENETRATION]["status"] == "pass"
+    # The same scene with a state write is caught, not waved through as too large to check.
+    cheat = scene_code(xml, control="data.ctrl[0] = min(TRAVEL, 0.25 * t); data.qpos[3] = 0.05")
+    _verification, cheat_outcomes = gate(cheat)
+    assert cheat_outcomes[CHECK_ACTUATORS]["status"] == "fail"
 
 
 def test_gate_reports_unknown_when_either_audit_times_out(monkeypatch):

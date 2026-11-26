@@ -388,7 +388,9 @@ export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActiva
   const claudeReady=!!status?.claude.configured;
   const source:Source=backend==='ready'?(sourceChoice??'code'):'fixture';
   // A backend that predates the planner field always plans with Claude.
-  const planner:Planner=backend==='ready'?(plannerChoice??(status&&!claudeReady?'default':'claude')):'claude';
+  // The default plan is the starting choice: in every measurement so far the Claude planner took 1.5 to 3 times as long
+  // and did not beat it (docs/teacher-student.md). Claude stays one click away.
+  const planner:Planner=backend==='ready'?(plannerChoice??'default'):'claude';
   const selectedScene=scenes.find(s=>s.id===sceneId&&s.selectable);
 
   const range=useMemo(():{value?:TsRandomization;error?:string}=>{
@@ -492,8 +494,8 @@ export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActiva
   // Code-scene students have no stress suite, so the column is shown only when some checkpoint has one.
   const policyStress=policies.some(p=>!!p.stress_eval);
   const plannerField=<label className="field-label">Planner<select value={planner} onChange={e=>setPlannerChoice(e.target.value as Planner)}>
-    <option value="claude">Claude Opus 5.5{status&&!claudeReady?' (not connected)':''}</option>
     <option value="default">Default plan (no LLM)</option>
+    <option value="claude">Claude Opus 5.5 (slower; no measured gain yet){status&&!claudeReady?' (not connected)':''}</option>
   </select></label>;
 
   return <div className="teacher-student">

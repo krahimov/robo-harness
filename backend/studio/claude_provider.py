@@ -321,7 +321,10 @@ def _author_code_world_claude(
 ):
     """Fast direct-Python code authoring for Claude Opus 5.5 (no JSON-in-JSON escaping)."""
     import tempfile
-    from studio.authoring import MAX_BUILDS, AuthorError, check_cancel
+    from studio.authoring import AuthorError, build_budget, check_cancel
+
+    # Code scenes get the larger build budget: repairing a physics-gate failure takes builds.
+    max_builds = build_budget(program_model)[0]
 
     total_usage = {"input_tokens": 0, "output_tokens": 0}
     has_images = bool(draft.get("image_ids"))
@@ -347,7 +350,7 @@ def _author_code_world_claude(
                 effort=SCENE_AUTHOR_EFFORT,
             ) as session:
                 session.turn_timeout_seconds = CODE_AUTHOR_TURN_TIMEOUT_SECONDS
-                for build_num in range(1, MAX_BUILDS + 1):
+                for build_num in range(1, max_builds + 1):
                     check_cancel(event)
                     parts = [
                         f"Scene name: {draft['name']}",
@@ -373,7 +376,7 @@ def _author_code_world_claude(
                         history.append(f"Attempt {build_num} contained no ```python code block with def build_xml().")
                         progress(f"Attempt {build_num} had no Python block; asking Opus 5.5 to output code.")
                         continue
-                    progress(f"Running Opus 5.5 MuJoCo script (attempt {build_num}/{MAX_BUILDS}).")
+                    progress(f"Running Opus 5.5 MuJoCo script (attempt {build_num}/{max_builds}).")
                     try:
                         program = program_model(
                             name=draft["name"][:100],
@@ -400,7 +403,7 @@ def _author_code_world_claude(
                         "builds": build_num,
                         "usage": total_usage,
                     }
-                    if verification.get("status") == "pass" or build_num >= MAX_BUILDS:
+                    if verification.get("status") == "pass" or build_num >= max_builds:
                         summary = prose[:1800] if prose else verification.get("summary", "Simulated in MuJoCo.")
                         if verification.get("status") != "pass":
                             summary += f"\n\nChecks status: {verification.get('status')}."

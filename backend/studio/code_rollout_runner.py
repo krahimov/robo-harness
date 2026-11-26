@@ -932,7 +932,9 @@ def run_job(job_dir: Path, *, watchdog: bool = False) -> tuple[dict[str, Any], d
     expected_layout = job.get("expected_layout_sha256")
     if expected_layout is not None and expected_layout != layout["layout_sha256"]:
         return _fail("layout", "The compiled scene's observation and action layout differs from the expected one.", **head), None
-    if obs_dim > MAX_OBS_DIM or nu > MAX_NU:
+    # The size limit is the vector policy's. An audit episode (strict off: the scripted controller alone, nothing trained
+    # or replayed) is not bound by it; the memory limit below still applies to it.
+    if strict and (obs_dim > MAX_OBS_DIM or nu > MAX_NU):
         return _fail("limits", f"Scene is too large for a vector policy: obs_dim {obs_dim} (limit {MAX_OBS_DIM}), nu {nu} (limit {MAX_NU}).", **head), None
     if n_ticks < 1:
         return _fail("limits", f"control_hz {hz:g} leaves no control tick in {total_steps} physics steps.", **head), None

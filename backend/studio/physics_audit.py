@@ -82,8 +82,8 @@ Limits, stated plainly:
   judge whether the actuators are plausible: a part mounted on its own
   actuated joints, an adhesion actuator with an enormous gain or margin,
   gravity compensation, zero gravity and always-on welds all pass.
-- Scenes outside the rollout runner's limits (more than 512 observation
-  values or 64 actuators) cannot be audited for state writes. Any audit that
+- The vector policy's size limits (512 observation values, 64 actuators) do
+  not apply to the audit; only the episode memory limit does. Any audit that
   could not run or did not finish reports `unknown` with the reason, never
   `pass`.
 
