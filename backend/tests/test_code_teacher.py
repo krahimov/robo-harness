@@ -2500,3 +2500,22 @@ def test_plan_chunk_sizes_keep_their_horizon_in_seconds_above_50_hz():
     assert (fast.chunk_size, fast.execute_steps) == (16, 8) and fast.seed == base.seed
     capped = code_teacher.rate_scaled_config(code_teacher.VectorTrainConfig(chunk_size=12, execute_steps=12), 100.0)
     assert (capped.chunk_size, capped.execute_steps) == (16, 16)
+
+
+# ---------------------------------------------------------------------------
+# Observing through the robot's camera
+# ---------------------------------------------------------------------------
+
+def test_fake_a_camera_run_on_a_scene_without_a_robot_view_camera_ends_blocked(data_dir):
+    scene = save_scene()
+    run = storage.save("teacher_student_run", code_teacher.new_run_record(
+        name="camera run", source_scene_id=scene["id"], randomization=RandomizationSpec(pos_xy_m=0.08), planner="default",
+        max_iterations=1, dev_episodes=4, holdout_episodes=8, target_dev_pass_rate=0.95, student_observation="robot_view"))
+    assert run["student_observation"] == "robot_view"
+    result = run_loop(run, FakeGantry())
+    assert result["status"] == "blocked" and result["result"] is None
+    blocker = result["preflight"]["blockers"][-1]
+    assert blocker["code"] == "no_robot_view" and "has no camera named `robot_view`" in blocker["message"] and blocker["fix_prompt"]
+    assert storage.all_records("student_policy") == []
+    # The default stays what it was: reading simulator state needs no camera.
+    assert queue_run(scene["id"])["student_observation"] == "state"

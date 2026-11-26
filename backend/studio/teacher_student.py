@@ -285,6 +285,8 @@ class TeacherStudentCreate(StrictModel):
     source_scene_id: str | None = Field(default=None, min_length=1, max_length=64)
     randomization: dict[str, Any] | None = None
     planner: Literal["claude", "default"] = "claude"
+    # Code scenes only. "robot_view": the student reads its own joints and what the robot's camera reports, no object pose.
+    student_observation: Literal["state", "robot_view"] = "state"
     max_iterations: int = Field(default=4, ge=1, le=8)
     dev_episodes: int = Field(default=8, ge=2, le=16)
     holdout_episodes: int = Field(default=12, ge=4, le=24)
@@ -1453,6 +1455,7 @@ def create_run(spec: TeacherStudentCreate):
             dev_episodes=spec.dev_episodes,
             holdout_episodes=spec.holdout_episodes,
             target_dev_pass_rate=spec.target_dev_pass_rate,
+            student_observation=spec.student_observation,
         )
         record = db.save("teacher_student_run", {**body, "owner_token": _PROCESS_TOKEN})
     else:
@@ -1464,7 +1467,7 @@ def create_run(spec: TeacherStudentCreate):
         holdout_seeds = list(range(30000, 30000 + spec.holdout_episodes))
         default_plan = spec.planner == "default"
         record = db.save("teacher_student_run", {
-            **spec.model_dump(exclude={"source_scene_id", "randomization"}),
+            **spec.model_dump(exclude={"source_scene_id", "randomization", "student_observation"}),
             "kind": "fixture",
             "status": "queued",
             "owner_token": _PROCESS_TOKEN,

@@ -1448,6 +1448,8 @@ def _preflight(
             },
         },
         "probe": probe_ctx["probe"],
+        # What the robot's own camera reports about the movable objects in the nominal episode (None without a camera).
+        "robot_view": (nominal or teacher or {}).get("robot_view") if (nominal or teacher) else None,
     }
     return report, nominal_ctx
 
@@ -1608,6 +1610,7 @@ def new_run_record(
     dev_episodes: int,
     holdout_episodes: int,
     target_dev_pass_rate: float,
+    student_observation: str = "state",
 ) -> dict[str, Any]:
     """Body of a queued code-scene `teacher_student_run` record, with the program frozen as an artifact."""
     scene = db.get("scene", source_scene_id)
@@ -1639,6 +1642,8 @@ def new_run_record(
             "program_sha256": sha, "program_artifact_id": artifact_id,
         },
         "randomization": (randomization or RandomizationSpec()).model_dump(),
+        # What the student reads: "state" (simulator positions, objects included) or "robot_view" (own joints plus the camera).
+        "student_observation": student_observation,
         "realized_randomization": None,
         "preflight": None,
         "max_iterations": max_iterations,
@@ -1894,6 +1899,30 @@ def _run_loop(
     control = nominal["control"]
     hz = float(nominal_ctx["hz"])
     obs_layout = list(control["obs_layout"])
+    observe = str(run.get("student_observation") or "state")
+    if observe == "robot_view":
+        view = nominal.get("robot_view") or {}
+        if not view.get("camera") or not view.get("objects"):
+            missing = "has no camera named `robot_view`" if not view.get("camera") else "has no movable object for the camera to report"
+            raise _Blocked(_notice(
+                "no_robot_view", f"This run asks the student to observe through the robot's camera, but the scene {missing}.",
+                fix=_fix_request(
+                    f"the scene {missing}, so a student cannot observe it through the robot's own camera.",
+                    "load the robot with `load_robot_xml` (it then carries a `robot_view` camera), or add "
+                    "`<camera name=\"robot_view\" .../>` on the robot's tool or head looking at the workspace, and keep the task "
+                    "objects as free bodies.")))
+        unseen = [name for name, item in view["objects"].items() if not item.get("seen_at_start")]
+        if unseen:
+            report["warnings"].append(_notice(
+                "objects_not_in_view",
+                f"At the nominal start the robot's camera does not see: {_names(unseen, 8)}. A student that observes through the "
+                "camera has no information about an object until it comes into view, so expect it to do worse than one that "
+                "reads simulator state.",
+                fix=_fix_request(
+                    f"at the start of the episode the robot's `robot_view` camera does not see {_names(unseen, 8)}.",
+                    "start the robot in a pose from which its `robot_view` camera sees every task object (not out of the picture, "
+                    "and not hidden behind a fixture or the robot itself), or begin the controller with a short look at them.")))
+            update(preflight=report)
     nominal_init = nominal["init"]
     nominal_hash = nominal_init.get("state_sha256")
     nominal_demo = {"obs": _arr(nominal["obs"]), "actions": _arr(nominal["actions"]), "source": "demo", "seed": 0}
@@ -2135,7 +2164,8 @@ def _run_loop(
             "servable": False,
             "initialization": "random",
             "physics": "actuator-only",
-            "privileged_state": True,
+            "privileged_state": observe == "state",
+            "observation": observe,
             "source_scene_id": source["scene_id"],
             "program_sha256": source["program_sha256"],
             "control_hz": hz,
@@ -2161,7 +2191,7 @@ def _run_loop(
         save_vector_checkpoint(folder, policy, {
             "policy_id": folder.name, "run_id": run_id, "iteration": iteration, "name": label,
             "kind": "code_scene", "servable": False, "paradigm": "fine-tuned", "fixed_weights": False,
-            "initialization": "random", "physics": "actuator-only", "privileged_state": True,
+            "initialization": "random", "physics": "actuator-only", "privileged_state": observe == "state", "observation": observe,
             "source_scene_id": source["scene_id"], "program_sha256": source["program_sha256"], "control_hz": hz,
             "dataset_sha256": dataset_sha256,
         })
@@ -2171,7 +2201,7 @@ def _run_loop(
 
     # 3. Baselines: open-loop replay of the nominal commands, and a student trained on the nominal episode only.
     replay_dev, replay_held = evaluate({"mode": "replay", "actions": nominal_demo["actions"]}, "Open-loop replay on evaluation starts")
-    iter0_config = rate_scaled_config(VectorTrainConfig(), hz)
+    iter0_config = rate_scaled_config(VectorTrainConfig(observe=observe), hz)
     iter0_label = f"{run['name']} · iter 0 (1-demo baseline)"
     iter0_policy, iter0_metrics, iter0_folder, iter0_dataset = train_and_save([nominal_demo], iter0_config, 0, iter0_label)
     one_dev, one_held = evaluate({"mode": "policy", "policy_dir": iter0_folder}, "1-demo student on evaluation starts")
@@ -2328,7 +2358,7 @@ def _run_loop(
             label = f"{run['name']} · iter {it}"
             trained: list[dict[str, Any]] = []
             for index in range(plan.train_seeds):
-                base_config = rate_scaled_config(plan.train_config, hz)
+                base_config = rate_scaled_config(plan.train_config.model_copy(update={"observe": observe}), hz)
                 config = base_config if index == 0 else base_config.model_copy(
                     update={"seed": (plan.train_config.seed + index) % 2**31})
                 what = f"Iteration {it}" if plan.train_seeds == 1 else f"Iteration {it}, student {index + 1} of {plan.train_seeds}"

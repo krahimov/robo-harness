@@ -136,6 +136,7 @@ function PreflightDetails({report}:{report:TsPreflight}){
         <dt>Passed, of {probe.valid_starts} valid</dt><dd>scripted controller {probe.teacher_passes} · open-loop replay {probe.replay_passes}{probe.idle_passes!==undefined&&<> · doing nothing {probe.idle_passes}</>}{probe.own_command_replay&&<> · own commands held per tick {probe.own_command_replay.passes} of {probe.own_command_replay.starts}</>}</dd>
         <dt>Realized offsets</dt><dd>{realizedText(probe.realized)}</dd>
       </>}
+      {report.robot_view!==undefined&&<><dt>Robot camera</dt><dd>{!report.robot_view?.camera?'no robot_view camera in this scene':Object.keys(report.robot_view.objects).length===0?'robot_view camera, but no movable object to report':Object.entries(report.robot_view.objects).map(([name,seen])=>`${name}: ${seen.seen_at_start?'in view at the start':'not in view at the start'}, seen ${Math.round(seen.seen_fraction*100)}% of the nominal episode`).join(' · ')}</dd></>}
     </dl>
   </>;
 }
@@ -245,7 +246,7 @@ function RunPanel({run,policies,busy,cancelRequested,onCancel,onActivate}:{run:T
         <dt>Source scene</dt><dd>{run.source?.scene_name||'—'}{run.source&&<small> · {run.source.embodiment} · program <code>{run.source.program_sha256.slice(0,10)}</code></small>}</dd>
         <dt>Physics</dt><dd>Actuator-only (MuJoCo) <small>· the controller and the student act only through actuator commands; any other state write is reverted, and one found in any episode ends the run as blocked</small></dd>
         <dt>Control rate</dt><dd>{preflight?.control?<>{preflight.control.hz??'—'} Hz · {preflight.control.ticks??'—'} ticks per episode ({preflight.control.duration_s??'—'} s)</>:'not selected yet'}</dd>
-        <dt>Student reads</dt><dd>{segments?.length?<><code>{segments.join(', ')}</code> <small>· privileged simulator state, no cameras</small></>:'not trained yet'}</dd>
+        <dt>Student reads</dt><dd>{segments?.length?<><code>{segments.join(', ')}</code> <small>{run.student_observation==='robot_view'?'· its own joints and what the robot_view camera reports about the objects (an ideal detector: seen or not, and where; not pixels). No object pose from the simulator.':'· privileged simulator state, no cameras'}</small></>:'not trained yet'}</dd>
         {run.randomization&&<><dt>Evaluation range</dt><dd>{rangeText(run.randomization)}{realized&&<small> · realized on the {realized.distinct_starts??run.holdout_seeds.length} distinct held-out starts: {realizedText(realized)}</small>}{dropped>0&&<small> · {dropped} candidate start{dropped===1?'':'s'} dropped as invalid, not distinct, or passed by a robot that does nothing</small>}</dd></>}
         <dt>Plan</dt><dd>{plannerLabel(run)} <small>· up to {run.max_iterations} teacher iteration{run.max_iterations===1?'':'s'}</small></dd>
       </dl>}
@@ -329,6 +330,8 @@ export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActiva
   const [scenesError,setScenesError]=useState('');
   const [sourceChoice,setSourceChoice]=useState<Source>();
   const [plannerChoice,setPlannerChoice]=useState<Planner>();
+  // What the student reads: the simulator's exact state, or its own joints plus what the robot's camera reports.
+  const [observation,setObservation]=useState<'state'|'robot_view'>('state');
 
   // Authored code scene.
   const [sceneId,setSceneId]=useState('');
@@ -440,6 +443,7 @@ export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActiva
       if(source==='code'){
         created=await api<TsRun>('/teacher-student/runs',{
           name:runName.trim(),source_scene_id:sceneId,planner,randomization:range.value,
+          ...(observation==='robot_view'?{student_observation:observation}:{}),
           max_iterations:codeIterations,dev_episodes:codeDev,holdout_episodes:codeHoldout,
         });
         setNotice(`Teacher → Student run started on “${selectedScene?.name}” with ${planner==='default'?'the default plan (no LLM)':'Claude Opus 5.5 (high effort)'}.`);
@@ -541,6 +545,10 @@ export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActiva
             <input type="number" aria-label="Highest friction scale" min={0.25} max={2} step={0.05} disabled={!frictionOn} value={frictionOn?frictionHi:'1'} onChange={e=>setFrictionHi(e.target.value)}/>
           </div></div>
           {plannerField}
+          <label className="field-label">Student observes<select value={observation} onChange={e=>setObservation(e.target.value as 'state'|'robot_view')}>
+            <option value="state">Simulator state (exact object poses)</option>
+            <option value="robot_view">Robot camera (robot_view)</option>
+          </select></label>
           <label className="field-label">Teacher iterations (at most)<select value={codeIterations} onChange={e=>setCodeIterations(+e.target.value)}>{[1,2,3,4].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
           <label className="field-label">Development starts<select value={codeDev} onChange={e=>setCodeDev(+e.target.value)}>{[4,6,8,12,16].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
           <label className="field-label">Held-out starts<select value={codeHoldout} onChange={e=>setCodeHoldout(+e.target.value)}>{[8,12,16,24].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
@@ -591,7 +599,7 @@ export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActiva
           <td>{p.holdout_eval?`${pct(p.holdout_eval.pass_rate)} (${p.holdout_eval.passes}/${p.holdout_eval.episodes})`:'—'}</td>
           {policyStress&&<td>{pct(p.stress_eval?.pass_rate)}</td>}
           <td><code>{p.policy_sha256.slice(0,10)}</code></td>
-          <td>{p.servable===false?<>Not servable<small>reads privileged simulator state</small></>:<button className="button small" disabled={busy||p.active} onClick={()=>activate(p.id)}>{p.active?'Serving':'Activate v2'}</button>}</td>
+          <td>{p.servable===false?<>Not servable<small>{p.observation==='robot_view'?'reads its joints and the robot camera':'reads privileged simulator state'}</small></>:<button className="button small" disabled={busy||p.active} onClick={()=>activate(p.id)}>{p.active?'Serving':'Activate v2'}</button>}</td>
         </tr>)}
       </tbody></table></div>
     </section>}

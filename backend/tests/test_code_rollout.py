@@ -123,8 +123,11 @@ def test_gantry_nominal_teacher_and_replay_pass_and_null_fails(gantry):
     assert control["truncated"] is False and control["nu"] == 2 and control["obs_dim"] == 18
     assert control["actuators"] == ["ax", "ay"] and control["ctrl_range"] == [[-0.5, 0.5], [-0.5, 0.5]]
     assert [(s["name"], s["start"], s["size"]) for s in control["obs_layout"]] == [
-        ("phase", 0, 1), ("qpos", 1, 9), ("qvel", 10, 8), ("act", 18, 0), ("sensordata", 18, 0),
+        ("phase", 0, 1), ("qpos", 1, 9), ("qvel", 10, 8), ("act", 18, 0), ("sensordata", 18, 0), ("robot_view", 18, 0),
     ]
+    # The gantry has no robot_view camera: nothing is observed through one, and the puck's pose is marked inside qpos.
+    assert teacher["robot_view"] == {"camera": False, "objects": {}}
+    assert next(s for s in control["obs_layout"] if s["name"] == "qpos")["objects"] == [[3, 7]]
     assert teacher["obs"].shape == (75, 18) and teacher["obs"].dtype == np.float32
     assert teacher["actions"].shape == (75, 2) and teacher["actions"].dtype == np.float32
     assert np.array_equal(teacher["teacher_actions"], teacher["actions"])
@@ -766,7 +769,22 @@ def test_pick_place_nominal_teacher_passes_without_state_writes_and_null_fails(p
     # `test_perturbable_bodies_exclude_every_body_an_actuator_acts_on_by_transmission_type` does.
     assert teacher["init"]["perturbable_bodies"] == ["cube"]
     assert teacher["init"]["valid"] and teacher["init"]["max_penetration_m"] <= 0.004
-    assert teacher["control"]["nu"] == 8 and teacher["control"]["obs_dim"] == 32 and teacher["control"]["ticks"] == 150
+    assert teacher["control"]["nu"] == 8 and teacher["control"]["obs_dim"] == 36 and teacher["control"]["ticks"] == 150
+
+    # The robot's own camera (on the wrist) reports the cube: seen or not, and where in the camera's frame.
+    layout = {s["name"]: s for s in teacher["control"]["obs_layout"]}
+    assert (layout["robot_view"]["start"], layout["robot_view"]["size"], layout["robot_view"]["objects"]) == (32, 4, ["cube"])
+    assert layout["qpos"]["objects"] == [[10, 7]]                       # the cube's free joint inside the observation
+    view = teacher["robot_view"]
+    assert view["camera"] is True and 0.3 < view["objects"]["cube"]["seen_fraction"] <= 1.0
+    seen, in_camera = teacher["obs"][:, 32], teacher["obs"][:, 33:36]
+    assert set(np.unique(seen)) <= {0.0, 1.0} and seen.sum() == round(view["objects"]["cube"]["seen_fraction"] * 150)
+    assert np.all(in_camera[seen == 1.0][:, 2] < 0)                     # in front of the camera, which looks along its own -z
+    # While the cube is held between the fingers it sits a few centimetres in front of the wrist camera.
+    held = (np.arange(150) / 25.0 > 2.2) & (np.arange(150) / 25.0 < 3.6) & (seen == 1.0)
+    assert held.sum() > 10 and np.all(np.linalg.norm(in_camera[held], axis=1) < 0.25)
+    # Reading the camera changed nothing: the null policy's episode is the same with it.
+    assert null["robot_view"]["camera"] is True
 
     assert null["ok"] and not null["passed"]
     assert status_of(null)["cube_lifted"] == "fail" and status_of(null)["cube_in_bin"] == "fail"

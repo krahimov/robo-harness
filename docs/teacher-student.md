@@ -7,7 +7,7 @@ Teacher → Student trains a student policy from a scripted teacher and measures
 
 ## What a code-scene run claims, and what it does not
 
-- The student is a small MLP that maps a time phase and the simulator's full position state (`qpos`: joint positions and the exact pose of every free object) to actuator commands (`data.ctrl`). It reads **privileged simulator state**, not cameras. No sim-to-real claim is made.
+- The student is a small MLP that maps a time phase and the simulator's full position state (`qpos`: joint positions and the exact pose of every free object) to actuator commands (`data.ctrl`). By default it reads **privileged simulator state**, not cameras; a run can instead have it observe the objects through the robot's own camera as an ideal detector (see "Observing through the robot's camera"). No sim-to-real claim is made.
 - Student weights start at random and are updated by supervised learning. This is not demonstration-conditioned inference with fixed weights, and its checkpoints declare `paradigm: "fine-tuned"` and `fixed_weights: false`.
 - **Open-loop replay** of the nominal commands is a reference, not ICL and not a learned policy.
 - Code-scene students are **not servable** over `robot-harness-v2` (`servable: false`) and are never activated. `POST /api/teacher-student/policies/{id}/activate` returns 422 for them.
@@ -371,6 +371,25 @@ Through the product loop on the final code, default plan, seed salts 701 to 704 
 - **The comparison is not paired.** The before and after runs use different seed salts, so the starts differ. The offline measurement on one fixed set of 32 starts is the paired one: 22 to 27 at 50 Hz, 28 on each of three training seeds at 100 Hz.
 - **The check can miss.** In these runs it used the six test starts only: salt 703 at ±25 cm drew none close to the base and stayed at 50 Hz. It now uses 18 starts (the six plus twelve more that serve only this check), which takes the chance of missing a region that covers a fifth of the range from about one in four to about one in fifty. With yaw and friction, one of six test starts did not reproduce even at 100 Hz in two of the four runs, and the warning was shown.
 - **Cost.** A 100 Hz run has twice the ticks per episode. These runs took 255 to 489 seconds on a loaded laptop running two at a time.
+
+### Observing through the robot's camera
+
+Every Menagerie robot loaded with `load_robot_xml` carries a camera named `robot_view` (wrist on the Franka, head on the G1, nose on the Go2), and the Scene Builder viewer can look through it. A run can ask the student to observe through that camera instead of reading simulator state: `"student_observation": "robot_view"` in the run request, or "Student observes: Robot camera" in the tab.
+
+- **What the student then reads:** the time phase, the robot's own joint positions, and for each movable object four values from the camera: seen or not, and the object's position in the camera's frame. An object counts as seen while its centre is inside the field of view and nothing stands between it and the camera. While it is not seen the last seen position is kept (zeros before a first sighting). The objects' poses in the simulator and the scene's sensor values are masked out.
+- **What this is not:** it is an ideal detector computed from the simulator, not pixels. It removes the exact world-frame object pose from the student's input and replaces it with what a perfect vision system on the robot could report. Detection noise, missed detections and the detector itself are not modelled.
+- **Blocker and warning:** a run that asks for it on a scene without a `robot_view` camera, or without a movable object, ends blocked with `no_robot_view`. When an object is not in view at the nominal start the run carries the warning `objects_not_in_view`. The scene check lists, per object, whether it is in view at the start and for how much of the nominal episode.
+
+Franka pick and place, ±5 cm, default plan, 16 held-out starts, the same starts for both students (seed salts 801 to 804):
+
+| Seed salt | Teacher | Replay | Student reading simulator state | Student observing through `robot_view` |
+|---|---|---|---|---|
+| 801 | 16/16 | 6/16 | 16/16 | 15/16 |
+| 802 | 16/16 | 5/16 | 16/16 | 16/16 |
+| 803 | 16/16 | 3/16 | 16/16 | 16/16 |
+| 804 | 16/16 | 0/16 | 16/16 | 16/16 |
+
+The wrist camera sees the cube for the whole nominal episode in this scene. Every run ended `student_better` after one iteration. Nothing wider than ±5 cm, and no scene where an object starts out of view, is in this table.
 
 ### Authored scenes, end to end
 

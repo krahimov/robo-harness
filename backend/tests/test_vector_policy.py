@@ -305,3 +305,56 @@ def test_dataset_archive_hash_is_stable_across_builds_and_tracks_content():
     changed[0] = {**changed[0], "actions": changed[0]["actions"] + np.float32(1e-3)}
     assert dataset_zip(changed, meta)[1] != first_hash
     assert dataset_zip(episodes, {**meta, "name": "other"})[1] != first_hash
+
+
+# ---------------------------------------------------------------------------
+# Observing through the robot's camera
+# ---------------------------------------------------------------------------
+
+def test_robot_view_students_read_their_joints_and_the_camera_but_no_object_pose():
+    from studio.vector_policy import segment_mask
+    # phase, 9 robot joints + one free object (7) in qpos, 15 velocities, no act, 2 sensor values, one object seen through the camera
+    layout = [
+        {"name": "phase", "start": 0, "size": 1}, {"name": "qpos", "start": 1, "size": 16, "objects": [[10, 7]]},
+        {"name": "qvel", "start": 17, "size": 15}, {"name": "act", "start": 32, "size": 0},
+        {"name": "sensordata", "start": 32, "size": 2}, {"name": "robot_view", "start": 34, "size": 4, "objects": ["cube"]},
+    ]
+    state, used = segment_mask(layout, 38, False)
+    assert used == ["phase", "qpos", "sensordata"]
+    assert state[:17].all() and not state[17:32].any() and state[32:34].all() and not state[34:].any()
+
+    camera, used = segment_mask(layout, 38, False, "robot_view")
+    assert used == ["phase", "qpos", "robot_view"]
+    assert camera[:10].all()                       # the phase and the robot's own joints
+    assert not camera[10:17].any()                 # the object's pose in the simulator
+    assert not camera[17:34].any()                 # velocities and sensors
+    assert camera[34:38].all()                     # seen, and x, y, z in the camera's frame
+
+    with pytest.raises(ValueError, match="nothing to observe through the robot's camera"):
+        segment_mask([item for item in layout if item["name"] != "robot_view"], 34, False, "robot_view")
+    with pytest.raises(ValueError, match="use_qvel"):
+        segment_mask(layout, 38, True, "robot_view")
+
+
+def test_a_robot_view_checkpoint_keeps_its_mask_through_save_and_load(tmp_path):
+    from studio.vector_policy import VectorTrainConfig, load_vector_checkpoint, save_vector_checkpoint, train_vector_policy
+    layout = [
+        {"name": "phase", "start": 0, "size": 1}, {"name": "qpos", "start": 1, "size": 9, "objects": [[3, 7]]},
+        {"name": "robot_view", "start": 10, "size": 4, "objects": ["puck"]},
+    ]
+    rng = np.random.default_rng(0)
+    episodes = []
+    for _ in range(6):
+        obs = rng.normal(size=(30, 14)).astype(np.float32)
+        # The command depends on what the camera reports; the object's simulator pose (columns 3..9) is unrelated noise.
+        episodes.append({"obs": obs, "actions": obs[:, 11:13].copy()})
+    policy, metrics = train_vector_policy(episodes, layout, VectorTrainConfig(observe="robot_view", epochs=40, chunk_size=1, execute_steps=1))
+    assert metrics["obs_segments_used"] == ["phase", "qpos", "robot_view"]
+    assert not policy.x_mask[3:10].any() and policy.x_mask[10:14].all()
+    folder = save_vector_checkpoint(tmp_path / "p", policy, {"name": "camera"})
+    loaded, _meta = load_vector_checkpoint(folder)
+    assert np.array_equal(loaded.x_mask, policy.x_mask) and loaded.config.observe == "robot_view"
+    probe = episodes[0]["obs"][0].copy()
+    before = loaded.predict_chunk(probe)
+    probe[3:10] += 5.0                                               # move the object's simulator pose: nothing may change
+    assert np.array_equal(loaded.predict_chunk(probe), before)

@@ -426,12 +426,90 @@ def _ctrl_bounds(model: mujoco.MjModel) -> tuple[np.ndarray, np.ndarray]:
     return lo, hi
 
 
+ROBOT_VIEW_CAMERA = "robot_view"
+ROBOT_VIEW_ASPECT = 4.0 / 3.0          # image width over height assumed for the field-of-view test
+MAX_VIEW_OBJECTS = 16
+VIEW_VALUES = 4                        # per object: seen (0 or 1), then x, y, z in the camera's frame
+
+
+class RobotView:
+    """What the robot's own camera (`robot_view`) can tell about the movable objects.
+
+    This is an ideal detector, not pixels: for each movable object it gives the object's position in the camera's
+    frame while the object's centre is inside the field of view and nothing stands between it and the camera. While
+    an object is not seen, its last seen position is kept and its `seen` value is 0 (all zeros before a first sighting).
+    Reading it changes nothing in the simulator.
+    """
+
+    def __init__(self, model: mujoco.MjModel):
+        self.camera = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, ROBOT_VIEW_CAMERA))
+        self.objects = perturbable_bodies(model)[:MAX_VIEW_OBJECTS] if self.camera >= 0 else []
+        self.size = VIEW_VALUES * len(self.objects)
+        self.values = np.zeros(self.size, dtype=np.float64)
+        self.seen_ticks = np.zeros(len(self.objects), dtype=np.int64)
+        self.seen_first = [False] * len(self.objects)
+        self.ticks = 0
+        if self.camera >= 0:
+            self.tan_y = math.tan(math.radians(float(model.cam_fovy[self.camera])) / 2.0)
+            self.tan_x = self.tan_y * ROBOT_VIEW_ASPECT
+            self.camera_body = int(model.cam_bodyid[self.camera])
+            self._hit = np.array([-1], dtype=np.int32)
+
+    def sees(self, model: mujoco.MjModel, data: mujoco.MjData, body_id: int) -> tuple[bool, np.ndarray]:
+        origin = data.cam_xpos[self.camera]
+        offset = data.xpos[body_id] - origin
+        in_camera = offset @ data.cam_xmat[self.camera].reshape(3, 3)       # a MuJoCo camera looks along its own -z
+        depth = -float(in_camera[2])
+        if depth <= 0.01 or abs(in_camera[0]) > depth * self.tan_x or abs(in_camera[1]) > depth * self.tan_y:
+            return False, in_camera
+        distance = float(np.linalg.norm(offset))
+        hit_distance = mujoco.mj_ray(model, data, origin, offset / distance, None, 1, self.camera_body, self._hit)
+        if hit_distance >= 0 and hit_distance < distance - 1e-4:
+            hit_body = int(model.geom_bodyid[int(self._hit[0])])
+            if body_id not in _ancestors(model, hit_body):                  # something else is in the way
+                return False, in_camera
+        return True, in_camera
+
+    def observe(self, model: mujoco.MjModel, data: mujoco.MjData) -> np.ndarray:
+        for index, (_, body_id, _) in enumerate(self.objects):
+            seen, in_camera = self.sees(model, data, body_id)
+            base = VIEW_VALUES * index
+            self.values[base] = 1.0 if seen else 0.0
+            if seen:
+                self.values[base + 1 : base + 4] = in_camera
+                self.seen_ticks[index] += 1
+                if self.ticks == 0:
+                    self.seen_first[index] = True
+        self.ticks += 1
+        return self.values
+
+    def report(self) -> dict[str, Any]:
+        return {
+            "camera": self.camera >= 0,
+            "objects": {
+                name: {"seen_at_start": bool(self.seen_first[i]), "seen_fraction": round(float(self.seen_ticks[i]) / max(1, self.ticks), 4)}
+                for i, (name, _, _) in enumerate(self.objects)
+            },
+        }
+
+
 def describe_layout(model: mujoco.MjModel) -> dict[str, Any]:
-    """Observation and action layout of the compiled model, with a hash that pins it."""
+    """Observation and action layout of the compiled model, with a hash that pins it.
+
+    The `qpos` segment lists where the movable objects' poses sit inside it (`objects`: observation index and
+    length of each free joint), so a student that observes through the robot's camera can leave them out.
+    """
     n_sensor = min(int(model.nsensordata), MAX_SENSOR_VALUES)
+    view = RobotView(model)
     obs_layout, start = [], 0
-    for name, size in (("phase", 1), ("qpos", int(model.nq)), ("qvel", int(model.nv)), ("act", int(model.na)), ("sensordata", n_sensor)):
-        obs_layout.append({"name": name, "start": start, "size": size})
+    for name, size in (("phase", 1), ("qpos", int(model.nq)), ("qvel", int(model.nv)), ("act", int(model.na)), ("sensordata", n_sensor),
+                       (ROBOT_VIEW_CAMERA, view.size)):
+        item: dict[str, Any] = {"name": name, "start": start, "size": size}
+        if name == "qpos":
+            item["objects"] = [[start + adr, 7] for _, _, adr in perturbable_bodies(model)]
+        if name == ROBOT_VIEW_CAMERA:
+            item["objects"] = [name_ for name_, _, _ in view.objects]
+        obs_layout.append(item)
         start += size
     lo, hi = _ctrl_bounds(model)
     actuators = [model.actuator(a).name or f"actuator_{a}" for a in range(model.nu)]
@@ -995,6 +1073,7 @@ def run_job(job_dir: Path, *, watchdog: bool = False) -> tuple[dict[str, Any], d
     max_joint_motion = 0.0
     max_body_motion = 0.0
     n_sensor = min(int(model.nsensordata), MAX_SENSOR_VALUES)
+    robot_view = RobotView(model)
 
     if render:
         capture()
@@ -1002,7 +1081,7 @@ def run_job(job_dir: Path, *, watchdog: bool = False) -> tuple[dict[str, Any], d
         with redirect_stdout(stdout_buf):
             for k in range(n_ticks):
                 observation = np.concatenate(
-                    ([k / n_ticks], data.qpos, data.qvel, data.act, data.sensordata[:n_sensor])
+                    ([k / n_ticks], data.qpos, data.qvel, data.act, data.sensordata[:n_sensor], robot_view.observe(model, data))
                 ).astype(np.float32)
                 obs[k] = observation
                 if mode == "policy":
@@ -1199,6 +1278,7 @@ def run_job(job_dir: Path, *, watchdog: bool = False) -> tuple[dict[str, Any], d
         "control": control,
         "hooks": hooks,
         "shadow_error": shadow_error,
+        "robot_view": robot_view.report(),
         "telemetry": telemetry,
         "stdout": stdout_buf.getvalue()[:base.MAX_STDOUT_BYTES],
     }

@@ -21,7 +21,7 @@ import io
 import json
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 import zipfile
 
 import numpy as np
@@ -36,6 +36,11 @@ X_CLIP = 8.0
 # Segments of the rollout observation the student reads. `qvel` is added only
 # when `use_qvel` is set.
 DEFAULT_SEGMENTS = ("phase", "qpos", "act", "sensordata")
+# With `observe: "robot_view"` the student reads its own joints and what the robot's camera reports about the movable
+# objects. The objects' simulator poses (the free joints inside `qpos`) are masked out, and so is `sensordata`,
+# because a scene's sensors can report object state.
+ROBOT_VIEW_SEGMENT = "robot_view"
+ROBOT_VIEW_SEGMENTS = ("phase", "qpos", "act", ROBOT_VIEW_SEGMENT)
 MEMORY_CAP_VALUES = 8_000_000
 _ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 
@@ -52,6 +57,11 @@ class VectorTrainConfig(StrictModel):
     weight_decay: float = Field(default=1e-4, ge=0.0, le=1e-2)
     obs_noise_std: float = Field(default=0.02, ge=0.0, le=0.2, description="Training noise on the scaled state features. Never added to the time phase.")
     use_qvel: bool = Field(default=False, description="Also read joint velocities. Off by default.")
+    observe: Literal["state", "robot_view"] = Field(
+        default="state",
+        description="`state`: the simulator's positions, including every object's exact pose. `robot_view`: the robot's own "
+                    "joints plus what its `robot_view` camera reports about the movable objects (seen or not, and where in "
+                    "the camera's frame while seen). No object pose is read from the simulator.")
     x_std_floor: float = Field(default=0.05, ge=0.001, le=1.0, description="Smallest feature scale, in raw observation units.")
     max_train_samples: int = Field(default=60000, ge=2000, le=120000)
     seed: int = Field(default=7, ge=0, le=2**31 - 1)
@@ -80,21 +90,40 @@ def normalize_layout(obs_layout: list[dict[str, Any]], obs_dim: int) -> list[dic
         name, start, size = str(item["name"]), int(item["start"]), int(item["size"])
         if start < 0 or size < 0 or start + size > obs_dim:
             raise ValueError(f"Observation segment `{name}` [{start}, {start + size}) does not fit obs_dim {obs_dim}")
-        layout.append({"name": name, "start": start, "size": size})
+        entry: dict[str, Any] = {"name": name, "start": start, "size": size}
+        if isinstance(item.get("objects"), list):
+            entry["objects"] = list(item["objects"])
+        layout.append(entry)
     if not layout:
         raise ValueError("obs_layout must list the observation segments")
     return layout
 
 
-def segment_mask(obs_layout: list[dict[str, Any]], obs_dim: int, use_qvel: bool) -> tuple[np.ndarray, list[str]]:
-    """Feature mask (1 = read) and the names of the non-empty segments the policy reads."""
-    wanted = set(DEFAULT_SEGMENTS) | ({"qvel"} if use_qvel else set())
+def segment_mask(obs_layout: list[dict[str, Any]], obs_dim: int, use_qvel: bool, observe: str = "state") -> tuple[np.ndarray, list[str]]:
+    """Feature mask (1 = read) and the names of the non-empty segments the policy reads.
+
+    With `observe="robot_view"` the movable objects' poses inside `qpos` are masked out and the camera segment is read
+    instead. It needs a scene with a `robot_view` camera and at least one movable object.
+    """
+    layout = normalize_layout(obs_layout, obs_dim)
+    through_camera = observe == "robot_view"
+    wanted = set(ROBOT_VIEW_SEGMENTS if through_camera else DEFAULT_SEGMENTS) | ({"qvel"} if use_qvel else set())
+    if through_camera and not any(item["name"] == ROBOT_VIEW_SEGMENT and item["size"] > 0 for item in layout):
+        raise ValueError("This scene has nothing to observe through the robot's camera: it needs a camera named "
+                         "`robot_view` and at least one movable object.")
     mask = np.zeros(obs_dim, dtype=np.float32)
     used: list[str] = []
-    for item in normalize_layout(obs_layout, obs_dim):
+    for item in layout:
         if item["name"] in wanted and item["size"] > 0:
             mask[item["start"] : item["start"] + item["size"]] = 1.0
             used.append(item["name"])
+    if through_camera:
+        for item in layout:
+            if item["name"] == "qpos":
+                for start, size in item.get("objects") or []:
+                    mask[int(start) : int(start) + int(size)] = 0.0
+                if use_qvel:
+                    raise ValueError("`use_qvel` cannot be combined with `observe: robot_view`: velocities include the objects'.")
     return mask, used
 
 
@@ -164,7 +193,7 @@ class VectorPolicy:
 
         self.x_mean = np.zeros(self.obs_dim, dtype=np.float32)
         self.x_std = np.ones(self.obs_dim, dtype=np.float32)
-        self.x_mask, self.segments_used = segment_mask(self.obs_layout, self.obs_dim, config.use_qvel)
+        self.x_mask, self.segments_used = segment_mask(self.obs_layout, self.obs_dim, config.use_qvel, config.observe)
         self.y_mean = np.zeros(self.out_dim, dtype=np.float32)
         self.y_std = np.ones(self.out_dim, dtype=np.float32)
 
