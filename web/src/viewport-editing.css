@@ -6,3 +6,6 @@
 .viewport-edit-hint{position:absolute;left:15px;bottom:50px;max-width:calc(100% - 30px);font-size:10px;line-height:1.6;color:#b2bcce;pointer-events:none;text-shadow:0 1px 3px #000}
 .viewport-dragging .canvas-host canvas{cursor:grabbing!important}
 @media(max-width:600px){.viewport-selection{top:46px;left:10px;max-width:calc(100% - 20px)}.viewport-selection span{display:none}.viewport-edit-hint{left:10px;bottom:48px;font-size:9px}}
+
+/* Robot view switch: on while the viewer looks through the robot_view camera. */
+.view-buttons button.active{background:#5d7a4f;color:#f2f6ec;border-color:#9db58a}

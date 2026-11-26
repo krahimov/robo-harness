@@ -121,6 +121,43 @@ def euler_xyz_to_quat(euler_xyz) -> list[float]:
     return [float(v) for v in q]
 
 
+# The robot's own camera. Every Menagerie robot gets one named `robot_view`, so a scene can be looked at (and later
+# observed) from where the robot is, not only from a free viewpoint. (body, position and x/y axes in that body's frame,
+# vertical field of view in degrees.) A MuJoCo camera looks along its own -z with +y up.
+ROBOT_VIEW_CAMERA = "robot_view"
+ROBOT_VIEW_MOUNTS = {
+    # Wrist camera beside the gripper, looking along the approach direction, tilted towards the fingertips.
+    "franka_emika_panda": ("hand", "0.07 0 0.0", "0 1 0 0.94 0 0.342", 75),
+    # Head camera, looking forward and about 35 degrees down at the workspace in front of the robot.
+    "unitree_g1": ("torso_link", "0.09 0 0.40", "0 -1 0 0.565 0 0.825", 80),
+    # Nose camera, looking forward and slightly down.
+    "unitree_go2": ("base", "0.345 0 0.03", "0 -1 0 0.199 0 0.980", 80),
+}
+
+
+def add_robot_view_camera(root: ET.Element, robot: str) -> bool:
+    """Add the `robot_view` camera to a robot's XML tree. False when the robot has no mount or already has one."""
+    mount = ROBOT_VIEW_MOUNTS.get(robot)
+    if mount is None or any(c.get("name") == ROBOT_VIEW_CAMERA for c in root.iter("camera")):
+        return False
+    body_name, pos, xyaxes, fovy = mount
+    for body in root.iter("body"):
+        if body.get("name") == body_name:
+            ET.SubElement(body, "camera", name=ROBOT_VIEW_CAMERA, pos=pos, xyaxes=xyaxes, fovy=str(fovy))
+            return True
+    return False
+
+
+def camera_poses(model: mujoco.MjModel, data: mujoco.MjData) -> dict[str, dict[str, Any]]:
+    """World pose and field of view of every named camera, in the same layout the viewer uses for geoms."""
+    out: dict[str, dict[str, Any]] = {}
+    for i in range(model.ncam):
+        name = model.camera(i).name
+        if name:
+            out[name] = {"position": _vec(data.cam_xpos[i]), "matrix": _vec(data.cam_xmat[i]), "fovy": round(float(model.cam_fovy[i]), 3)}
+    return out
+
+
 def _make_robot_loader(menagerie_dir: Path):
     robot_files = {
         "unitree_g1": ("unitree_g1", "g1_with_hands.xml"),
@@ -148,6 +185,7 @@ def _make_robot_loader(menagerie_dir: Path):
         assets_dir = str((folder / "assets").resolve())
         compiler.set("meshdir", assets_dir)
         compiler.set("angle", "radian")
+        add_robot_view_camera(root, folder_name)
         return root, assets_dir
 
     return load_robot_xml
@@ -442,6 +480,7 @@ def run_job(job_dir: Path) -> dict[str, Any]:
             "qpos": _vec(data.qpos),
             "geoms": geoms_out,
             "objects": obj_map,
+            "cameras": camera_poses(model, data),
             "embodiment": embodiment,
         })
 

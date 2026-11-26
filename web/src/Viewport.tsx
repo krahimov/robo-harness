@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {TransformControls} from 'three/addons/controls/TransformControls.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {Maximize2, Scan, RotateCcw, Move, LockKeyhole} from 'lucide-react';
+import {Maximize2, Scan, RotateCcw, Move, LockKeyhole, Eye} from 'lucide-react';
 import type {Frame,MeshAssetData} from './types';
 import './viewport-editing.css';
 
@@ -62,6 +62,11 @@ export default function Viewport({frame,meshLibrary,sceneKey,compact=false,objec
   const latest=useRef({objects,selectedObjectId,onSelectObject,onMoveObject,editing,disabled,meshLibrary,sceneKey});
   latest.current={objects,selectedObjectId,onSelectObject,onMoveObject,editing,disabled,meshLibrary,sceneKey};
   const [failure,setFailure]=useState('');
+  // Robot view: look through the scene's `robot_view` camera (the robot's own eyes) instead of the free camera.
+  const [robotView,setRobotView]=useState(false);
+  const robotViewOn=useRef(false);
+  const robotCamera=frame?.cameras?.robot_view;
+  robotViewOn.current=robotView&&!editing;
   const [dragging,setDragging]=useState(false);
   const instructionsId=useId();
   const selected=objects.find(object=>object.id===selectedObjectId);
@@ -97,6 +102,7 @@ export default function Viewport({frame,meshLibrary,sceneKey,compact=false,objec
     let pendingPanda:THREE.Group|undefined;
     let robotRoot:THREE.Group|undefined;
     let lastFrame:Frame|undefined;
+    let freeView:{position:THREE.Vector3;quaternion:THREE.Quaternion;target:THREE.Vector3;fov:number;near:number}|undefined;
     const robotNodes:{node:THREE.Object3D;relative:THREE.Matrix4;anchorOffset:number}[]=[];
     const robotPickMeshes:THREE.Mesh[]=[];
     const installPanda=()=>{
@@ -348,7 +354,20 @@ export default function Viewport({frame,meshLibrary,sceneKey,compact=false,objec
       animation=requestAnimationFrame(draw);
       // Let an active object move finish before replacing optional robot bounds.
       if(pendingPanda&&!drag){installPanda();update.current(lastFrame);}
-      controls.update();renderer.render(scene,camera);
+      const eye=robotViewOn.current?lastFrame?.cameras?.robot_view:undefined;
+      if(eye){
+        if(!freeView){freeView={position:camera.position.clone(),quaternion:camera.quaternion.clone(),target:controls.target.clone(),fov:camera.fov,near:camera.near};controls.enabled=false;}
+        // A MuJoCo camera and a three.js camera both look along their own -z with +y up, so the pose carries over as is.
+        camera.position.fromArray(eye.position);
+        const m=eye.matrix;
+        matrix.set(m[0],m[1],m[2],0,m[3],m[4],m[5],0,m[6],m[7],m[8],0,0,0,0,1);
+        camera.quaternion.setFromRotationMatrix(matrix);
+        if(camera.fov!==eye.fovy||camera.near!==.005){camera.fov=eye.fovy;camera.near=.005;camera.updateProjectionMatrix();}
+      }else{
+        if(freeView){camera.position.copy(freeView.position);camera.quaternion.copy(freeView.quaternion);controls.target.copy(freeView.target);camera.fov=freeView.fov;camera.near=freeView.near;camera.updateProjectionMatrix();controls.enabled=true;freeView=undefined;}
+        controls.update();
+      }
+      renderer.render(scene,camera);
     };draw();
     update.current(frame);
     return ()=>{
@@ -370,9 +389,9 @@ export default function Viewport({frame,meshLibrary,sceneKey,compact=false,objec
   return <div className={'viewport '+(compact?'compact ':'')+(editing?'viewport-editing ':'')+(dragging?'viewport-dragging':'')}>
     <div ref={host} className="canvas-host" aria-label={editing?'Interactive 3D scene editor':'Interactive 3D replay of recorded MuJoCo geometry'} aria-describedby={editing?instructionsId:undefined}/>
     {failure&&<div className="viewport-error">{failure}</div>}
-    <div className="viewport-top"><span className="sim-tag"><span className="dot"/> MUJOCO <span className="separator">/</span> {embodimentBadge(frame?.embodiment)}</span><span className="view-tag">{editing?'Edit scene':'Perspective'}</span></div>
+    <div className="viewport-top"><span className="sim-tag"><span className="dot"/> MUJOCO <span className="separator">/</span> {embodimentBadge(frame?.embodiment)}</span><span className="view-tag">{editing?'Edit scene':robotView&&robotCamera?'Robot view':'Perspective'}</span></div>
     {editing&&selected&&<div className="viewport-selection" aria-live="polite">{selected.editable?<Move size={13}/>:<LockKeyhole size={13}/>}<strong>{selected.label}</strong><span>{disabled?'Updating scene…':dragging?'Release to apply':selected.editable?'Drag an axis to move':'Fixed object'}</span></div>}
-    <div className="viewport-bottom"><span><span className="axis x">X</span><span className="axis y">Y</span><span className="axis z">Z</span><span className="orbit-hint">Drag to orbit · Scroll to zoom</span></span><div className="view-buttons"><button title="Overhead view" aria-label="Overhead view" onClick={()=>reset.current(true)}><Scan size={16}/></button><button title="Reset view" aria-label="Reset view" onClick={()=>reset.current(false)}><RotateCcw size={16}/></button><button title="Fullscreen" aria-label="Fullscreen" onClick={()=>host.current?.parentElement?.requestFullscreen().catch(()=>{})}><Maximize2 size={16}/></button></div></div>
+    <div className="viewport-bottom"><span><span className="axis x">X</span><span className="axis y">Y</span><span className="axis z">Z</span><span className="orbit-hint">{robotView&&robotCamera&&!editing?'Seen through the robot\u2019s own camera':'Drag to orbit · Scroll to zoom'}</span></span><div className="view-buttons">{robotCamera&&!editing&&<button title={robotView?'Back to the free view':'Robot view: what the robot\u2019s camera sees'} aria-label="Robot view" aria-pressed={robotView} className={robotView?'active':undefined} onClick={()=>setRobotView(on=>!on)}><Eye size={16}/></button>}<button title="Overhead view" aria-label="Overhead view" onClick={()=>reset.current(true)}><Scan size={16}/></button><button title="Reset view" aria-label="Reset view" onClick={()=>reset.current(false)}><RotateCcw size={16}/></button><button title="Fullscreen" aria-label="Fullscreen" onClick={()=>host.current?.parentElement?.requestFullscreen().catch(()=>{})}><Maximize2 size={16}/></button></div></div>
     {editing?<div className="viewport-edit-hint" id={instructionsId}>Select an object · Drag colored axes · Esc cancels</div>:<div className="scene-legend"><span><i className="legend-block"/> Target object</span><span><i className="legend-tray"/> Placement zone</span></div>}
   </div>;
 }

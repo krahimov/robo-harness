@@ -378,6 +378,19 @@ CODE_WORLD_INSTRUCTIONS += (
     + "".join(f"- {rule}\n" for rule in CODE_WORLD_PHYSICS_GATE)
 )
 
+# The robot's own camera. Kept short: the harness adds the camera itself for Menagerie robots.
+CODE_WORLD_ROBOT_VIEW = (
+    "Every robot loaded with `load_robot_xml` already carries a camera named `robot_view` (wrist on the Franka, head on "
+    "the G1, nose on the Go2). Keep it, and do not add another camera with that name.",
+    "If you build the robot yourself from primitives, give it one: `<camera name=\"robot_view\" .../>` on its tool or "
+    "head, looking at where it works.",
+    "Lay the scene out for that camera: at the start of the episode the objects the robot works on should be in front of "
+    "it and not hidden behind walls, fixtures or the robot's own body. The viewer can show the scene through `robot_view`.",
+)
+CODE_WORLD_INSTRUCTIONS += (
+    "\nROBOT VIEW (the robot's own camera):\n" + "".join(f"- {rule}\n" for rule in CODE_WORLD_ROBOT_VIEW)
+)
+
 
 # ---------------------------------------------------------------------------
 # Built-in animated Code-Native MuJoCo templates (1-click demos, editable code)

@@ -397,3 +397,44 @@ def test_preview_timeout_and_cancel_still_stop_the_sandbox(monkeypatch):
         timer.cancel()
     with pytest.raises(AuthorCancelled):
         compile_code_world(program, event=event)
+
+
+# ---------------------------------------------------------------------------
+# The robot's own camera
+# ---------------------------------------------------------------------------
+
+def test_robot_view_camera_is_added_once_to_a_known_robot_tree():
+    import xml.etree.ElementTree as ET
+    from studio import code_world_runner as runner
+    root = ET.fromstring('<mujoco><worldbody><body name="link7"><body name="hand"/></body></worldbody></mujoco>')
+    assert runner.add_robot_view_camera(root, "franka_emika_panda") is True
+    cameras = [c for c in root.iter("camera")]
+    assert [c.get("name") for c in cameras] == ["robot_view"] and cameras[0].get("fovy") == "75"
+    assert next(b for b in root.iter("body") if b.get("name") == "hand").find("camera") is cameras[0]
+    assert runner.add_robot_view_camera(root, "franka_emika_panda") is False          # already there
+    assert runner.add_robot_view_camera(ET.fromstring("<mujoco><worldbody/></mujoco>"), "franka_emika_panda") is False
+    assert runner.add_robot_view_camera(root, "a_robot_built_from_primitives") is False
+    assert set(runner.ROBOT_VIEW_MOUNTS) == {"franka_emika_panda", "unitree_g1", "unitree_go2"}
+
+
+@pytest.mark.skipif(not general_embodiment_available("franka-freeform-v1"), reason="Franka Panda assets not installed")
+def test_franka_frames_carry_the_robot_view_pose_and_it_looks_at_the_cube():
+    import numpy as np
+    _spec, artifact, verification = compile_code_world(franka_pick_place_code_template())
+    assert verification["status"] == "pass", verification
+    frames = artifact["frames"]
+    first, mid = frames[0]["cameras"]["robot_view"], frames[len(frames) // 4]["cameras"]["robot_view"]
+    assert first["fovy"] == 75.0 and len(first["position"]) == 3 and len(first["matrix"]) == 9
+    assert first["position"] != mid["position"]                       # it rides on the wrist
+    # A quarter of the way in the hand is over the cube: the cube is in front of the camera, near the image centre.
+    cube = np.array(frames[len(frames) // 4]["objects"]["cube"]["position"])
+    to_cube = (cube - np.array(mid["position"])) @ np.array(mid["matrix"]).reshape(3, 3)      # in the camera frame
+    assert to_cube[2] < -0.02                                          # a MuJoCo camera looks along its own -z
+    assert abs(to_cube[0] / to_cube[2]) < 0.5 and abs(to_cube[1] / to_cube[2]) < 0.6
+
+
+def test_instructions_tell_authors_about_the_robot_view_camera():
+    from studio.code_world import CODE_WORLD_ROBOT_VIEW
+    for rule in CODE_WORLD_ROBOT_VIEW:
+        assert f"- {rule}\n" in CODE_WORLD_INSTRUCTIONS
+    assert "camera named `robot_view`" in CODE_WORLD_INSTRUCTIONS and "ROBOT VIEW (the robot's own camera)" in CODE_WORLD_INSTRUCTIONS
