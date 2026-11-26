@@ -389,7 +389,16 @@ Franka pick and place, ±5 cm, default plan, 16 held-out starts, the same starts
 | 803 | 16/16 | 3/16 | 16/16 | 16/16 |
 | 804 | 16/16 | 0/16 | 16/16 | 16/16 |
 
-The wrist camera sees the cube for the whole nominal episode in this scene. Every run ended `student_better` after one iteration. Nothing wider than ±5 cm, and no scene where an object starts out of view, is in this table.
+The wrist camera sees the cube for the whole nominal episode in this scene. Every run ended `student_better` after one iteration.
+
+At ±15 cm (two seed salts, 16 development and 24 held-out starts, control rate raised to 100 Hz by the scene check, the same starts for both students):
+
+| Seed salt | Teacher | Replay | Reading simulator state, held-out by iteration | Through `robot_view`, held-out by iteration |
+|---|---|---|---|---|
+| 811 | 24/24 | 1/24 | 24, 24 | 19, 21, 24 |
+| 812 | 24/24 | 1/24 | 24 | 23, 23 |
+
+The camera student ended at 24 and 23 of 24, against 24 and 24. It needed more iterations to get there. No scene where an object starts out of the camera's view has been measured, and nothing wider than ±15 cm.
 
 ### Authored scenes, end to end
 
