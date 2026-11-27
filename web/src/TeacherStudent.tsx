@@ -195,6 +195,7 @@ function RunPanel({run,policies,busy,cancelRequested,onCancel,onActivate}:{run:T
   const showMessage=!!run.message&&!['blocked','interrupted','cancelled','failed'].includes(run.status)&&!showError&&run.message!==run.result?.sentence;
   const servable=(policyId:string)=>!isCode&&policies.find(p=>p.id===policyId)?.servable!==false;
   const segments=(best||iterations[0])?.metrics.obs_segments_used;
+  const bestStateInput=run.result?.student_state_input??(best||iterations[0])?.train_config?.state_input;
   const realized=run.realized_randomization?.holdout;
   const dropped=baselines?.teacher_reference?[baselines.teacher_reference.dev.dropped_starts,baselines.teacher_reference.holdout.dropped_starts].reduce((sum,d)=>sum+(d?d.invalid+d.nominal_copy+d.duplicate+(d.idle_pass||0):0),0):0;
 
@@ -246,7 +247,7 @@ function RunPanel({run,policies,busy,cancelRequested,onCancel,onActivate}:{run:T
         <dt>Source scene</dt><dd>{run.source?.scene_name||'—'}{run.source&&<small> · {run.source.embodiment} · program <code>{run.source.program_sha256.slice(0,10)}</code></small>}</dd>
         <dt>Physics</dt><dd>Actuator-only (MuJoCo) <small>· the controller and the student act only through actuator commands; any other state write is reverted, and one found in any episode ends the run as blocked</small></dd>
         <dt>Control rate</dt><dd>{preflight?.control?<>{preflight.control.hz??'—'} Hz · {preflight.control.ticks??'—'} ticks per episode ({preflight.control.duration_s??'—'} s)</>:'not selected yet'}</dd>
-        <dt>Student reads</dt><dd>{segments?.length?<><code>{segments.join(', ')}</code> <small>{run.student_observation==='robot_view'?'· its own joints and what the robot_view camera reports about the objects (an ideal detector: seen or not, and where; not pixels). No object pose from the simulator.':'· privileged simulator state, no cameras'}</small></>:'not trained yet'}</dd>
+        <dt>Student reads</dt><dd>{segments?.length?<><code>{segments.join(', ')}</code> <small>{run.student_observation==='robot_view'?'· its own joints and what the robot_view camera reports about the objects (an ideal detector: seen or not, and where; not pixels). No object pose from the simulator.':'· privileged simulator state, no cameras'}</small>{bestStateInput==='start'&&<small> · <b>at the first tick only</b>, then the clock: the kept student plans from where things start and does not react to anything afterwards</small>}</>:'not trained yet'}</dd>
         {run.randomization&&<><dt>Evaluation range</dt><dd>{rangeText(run.randomization)}{realized&&<small> · realized on the {realized.distinct_starts??run.holdout_seeds.length} distinct held-out starts: {realizedText(realized)}</small>}{dropped>0&&<small> · {dropped} candidate start{dropped===1?'':'s'} dropped as invalid, not distinct, or passed by a robot that does nothing</small>}</dd></>}
         <dt>Plan</dt><dd>{plannerLabel(run)} <small>· up to {run.max_iterations} teacher iteration{run.max_iterations===1?'':'s'}</small></dd>
       </dl>}
@@ -296,7 +297,7 @@ function IterationRow({it,isCode,isBest,showStress,servable,busy,onActivate}:{it
       <td><span className="ts-figure">{it.dataset?.demos??it.dataset_episodes}</span><small>{it.iteration===0?'the nominal episode':`+${s.verified} verified this iteration${extras?'; '+extras:''}`}</small></td>
       <td><span className="ts-figure">{ticks}</span>{ticks>0&&<small>from {s.dagger_rollouts} student rollout{s.dagger_rollouts===1?'':'s'}; labels, not verified demonstrations</small>}</td>
       <td>{m.val_action_rmse_norm===null||m.val_action_rmse_norm===undefined?<>—<small>no validation split (fewer than 5 episodes)</small></>:<><span className="ts-figure">{m.val_action_rmse_norm.toFixed(4)}</span><small>{m.val_episodes} episode{m.val_episodes===1?'':'s'} kept out of training</small></>}</td>
-      <td><SplitCell split={it.dev} failures/>{(it.candidates?.length||0)>1&&<small title="Students trained on the same data with different training seeds. The one kept was chosen on the development starts; only it was run on the held-out starts.">{it.candidates!.length} training seeds, kept {it.candidates!.find(c=>c.selected)?.train_seed??'—'}: {it.candidates!.map(c=>`seed ${c.train_seed} ${c.dev.passes}/${c.dev.episodes}`).join(', ')}</small>}</td>
+      <td><SplitCell split={it.dev} failures/>{(it.candidates?.length||0)>1&&<small title="Students trained on the same data. 'Current state' students read the state at every tick; 'start state' students read the state at the first tick and the clock only. The one kept was chosen on the development starts; only it was run on the held-out starts.">{it.candidates!.length} students, kept the one marked: {it.candidates!.map(c=>`${c.selected?'▸ ':''}${c.state_input==='start'?'start state':'current state'}, seed ${c.train_seed}: ${c.dev.passes}/${c.dev.episodes}`).join(' · ')}</small>}</td>
       <td><SplitCell split={it.holdout}/></td>
       {stress}
       <td>{dataset}</td>

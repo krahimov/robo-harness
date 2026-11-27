@@ -49,7 +49,7 @@ import shutil
 import tempfile
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 import uuid
 
 import numpy as np
@@ -195,6 +195,10 @@ Plan fields:
 - `train_seeds` trains that many students on the same data and keeps the one with the most development passes. Their
   training seeds are `train_config.seed`, +1, and so on. `history[i].candidates` lists the seeds already used: on
   unchanged data and settings the same seed gives the same student again, so pick new ones.
+- `state_inputs` lists the kinds of student to train, `train_seeds` of each. `current` reads the state at every tick.
+  `start` reads the state at the first tick and the clock only, and adds its output to a table of the mean
+  demonstrated command at each tick; it cannot react to anything after the first tick. `history[i].candidates` says
+  how each kind did on the development starts.
 - `keep_previous_dataset: false` discards everything collected so far.
 
 What was measured on the Franka pick-and-place example (pass rates on starts used for nothing else; treat these as
@@ -225,6 +229,12 @@ priors for other scenes, not as rules):
   +-25 cm (77%) and 152 at +-20 cm with yaw and friction (73%), both with the default settings. When the brief shows
   you are at such a plateau, say so plainly in `hypothesis` and prefer a cheap plan (a few more training seeds on the
   same data) to a large one.
+- On 39 authored scenes (packing, conveyors, handovers, humanoid and quadruped tasks) at +-5 cm, a `start` student was
+  kept on 26 and a `current` one on 13 when both were trained. Scenes where the `current` students had passed 0 of 16
+  starts, on training starts too, reached 13 to 16 with a `start` student: their controllers are plans fixed at the
+  start, and a student reading the changing state drifts off them. A `start` student cannot pass a start on which the
+  controller needs to react, and it does not see friction. When every `current` candidate fails early in the episode
+  on most development starts, train `start` students; when the kinds are close, train both.
 - `train_config.use_qvel` adds joint velocities to the student's input. It is off by default because it hurt on this
   example; consider it only for torque-controlled robots.
 
@@ -354,11 +364,17 @@ class CodeTeacherPlan(StrictModel):
     train_seeds: int = Field(default=1, ge=1, le=MAX_TRAIN_SEEDS, description=(
         "Students trained on this iteration's data, with training seeds train_config.seed, +1, ... "
         "The one that passes the most development starts is kept."))
+    state_inputs: list[Literal["current", "start"]] = Field(default_factory=lambda: ["current"], min_length=1, max_length=2, description=(
+        "Kinds of student to train on this iteration's data, `train_seeds` of each. `current` reads the state at every "
+        "tick. `start` reads the state at the first tick and the clock only, with a per-tick command table: it plans "
+        "from where things start and does not react afterwards. The one that passes the most development starts is "
+        "kept; on a tie a `current` student is."))
     keep_previous_dataset: bool = True
     train_config: VectorTrainConfig = Field(default_factory=VectorTrainConfig)
 
     @model_validator(mode="after")
     def valid_friction(self):
+        self.state_inputs = [kind for kind in ("current", "start") if kind in self.state_inputs]
         if self.num_demos == 0 and not self.keep_previous_dataset:
             raise ValueError("num_demos 0 needs keep_previous_dataset true: there would be no demonstration to train on")
         if self.friction_scale is not None:
@@ -1493,6 +1509,25 @@ def rate_scaled_config(config: VectorTrainConfig, hz: float) -> VectorTrainConfi
     return config.model_copy(update={"chunk_size": chunk, "execute_steps": execute})
 
 
+def student_config(train_config: VectorTrainConfig, kind: str, observe: str, hz: float, index: int = 0) -> VectorTrainConfig:
+    """Training settings of candidate `index` of one kind (`current` or `start`) in an iteration.
+
+    A `start` student always trains with the per-tick command table: without
+    it the network has to reproduce the whole time course from the phase
+    alone, which it did not manage on scenes with long episodes (see
+    docs/teacher-student.md, "Students that plan from the start").
+    """
+    update: dict[str, Any] = {"observe": observe, "state_input": kind, "seed": (train_config.seed + index) % 2**31}
+    if kind == "start":
+        update["command_table"] = True
+    return rate_scaled_config(train_config.model_copy(update=update), hz)
+
+
+# Added to the result when the kept student is a `state_input: "start"` one.
+START_STUDENT_NOTE = ("The kept student reads the state at the first tick and the clock only: it plans its commands from "
+                      "where things start and does not react to anything that happens afterwards.")
+
+
 # ---------------------------------------------------------------------------
 # Planner
 # ---------------------------------------------------------------------------
@@ -1501,12 +1536,13 @@ def default_planner(brief: dict[str, Any]) -> tuple[dict[str, Any], dict[str, An
     """A fixed plan that needs no LLM.
 
     Iteration 1 collects 24 demonstrations over the evaluation range and trains
-    the default student once.
+    two students on them: one that reads the current state and one that reads
+    the start state only (`state_inputs`). The one that passes more development
+    starts is kept; on a tie the one that reads the current state is.
 
     A later iteration only runs when the best student is still under the
     development target. It adds 32 demonstrations over a 10% wider range and
-    trains three students with different seeds, of which the one that passes
-    the most development starts is kept.
+    trains two students of each kind with different seeds.
 
     Relabel rollouts are off in every iteration. On the pick-and-place example
     they made the student worse (see docs/teacher-student.md, "What was tried").
@@ -1516,17 +1552,19 @@ def default_planner(brief: dict[str, Any]) -> tuple[dict[str, Any], dict[str, An
     plan = CodeTeacherPlan(
         hypothesis=(
             "Default plan (no LLM): demonstrations of the scripted controller across the evaluation range let the student "
-            "condition its commands on the object's position."
+            "condition its commands on where things start. Two students are trained on them, one reading the current "
+            "state and one reading the start state only, and the one that passes more development starts is kept."
             if not later else
             "Default plan (no LLM): the best student is still under the development target, so add demonstrations over a "
-            "slightly wider range and train three students with different seeds, keeping the one that passes the most "
-            "development starts."
+            "slightly wider range and train two students of each kind with different seeds, keeping the one that passes "
+            "the most development starts."
         ),
         num_demos=24 if not later else 32,
         pos_range_scale=1.0 if not later else 1.1,
         yaw_range_scale=1.0 if not later else 1.1,
         dagger_rollouts=0,
-        train_seeds=1 if not later else 3,
+        train_seeds=1 if not later else 2,
+        state_inputs=["current", "start"],
         keep_previous_dataset=True,
         train_config=VectorTrainConfig(seed=7 + 10 * (iteration - 1)),
     )
@@ -2166,6 +2204,7 @@ def _run_loop(
             "physics": "actuator-only",
             "privileged_state": observe == "state",
             "observation": observe,
+            "state_input": policy.config.state_input,
             "source_scene_id": source["scene_id"],
             "program_sha256": source["program_sha256"],
             "control_hz": hz,
@@ -2357,20 +2396,20 @@ def _run_loop(
             # the development starts. The held-out starts are run for the kept student only, after the choice is made.
             label = f"{run['name']} · iter {it}"
             trained: list[dict[str, Any]] = []
-            for index in range(plan.train_seeds):
-                base_config = rate_scaled_config(plan.train_config.model_copy(update={"observe": observe}), hz)
-                config = base_config if index == 0 else base_config.model_copy(
-                    update={"seed": (plan.train_config.seed + index) % 2**31})
-                what = f"Iteration {it}" if plan.train_seeds == 1 else f"Iteration {it}, student {index + 1} of {plan.train_seeds}"
+            students = [(kind, index) for kind in plan.state_inputs for index in range(plan.train_seeds)]
+            for number, (kind, index) in enumerate(students):
+                config = student_config(plan.train_config, kind, observe, hz, index)
+                what = f"Iteration {it}" if len(students) == 1 else f"Iteration {it}, student {number + 1} of {len(students)}"
                 policy, metrics, folder, dataset_sha256 = train_and_save(dataset, config, it, label, what)
                 rows = evaluate_on(dev_starts, {"mode": "policy", "policy_dir": folder}, f"{what}: student on development starts",
                                    diagnose=len(dev_starts))
                 trained.append({
-                    "index": index, "config": config, "policy": policy, "metrics": metrics, "folder": folder,
+                    "index": number, "config": config, "policy": policy, "metrics": metrics, "folder": folder,
                     "dataset_sha256": dataset_sha256, "dev_rows": rows, "dev_passes": sum(1 for r in rows if r["passed"]),
                     "dev_failed_checks": _failed_check_count(rows),
                 })
-            # Most development passes; then fewest failed checks on the development starts; then the first seed.
+            # Most development passes; then fewest failed checks on the development starts; then the first student
+            # trained, which puts a student that reads the current state ahead of one that reads the start only.
             chosen = min(trained, key=lambda c: (-c["dev_passes"], c["dev_failed_checks"], c["index"]))
             for candidate in trained:
                 if candidate is not chosen:
@@ -2381,7 +2420,8 @@ def _run_loop(
             held_rows = evaluate_on(held_starts, {"mode": "policy", "policy_dir": folder}, f"Iteration {it}: student on held-out starts")
             dev_split, held_split = _split(dev_rows, failures=True), _split(held_rows, per_seed=True)
             candidates = [{
-                "train_seed": c["config"].seed, "dev": _rate_only(_split(c["dev_rows"])), "dev_failed_checks": c["dev_failed_checks"],
+                "train_seed": c["config"].seed, "state_input": c["config"].state_input,
+                "dev": _rate_only(_split(c["dev_rows"])), "dev_failed_checks": c["dev_failed_checks"],
                 "val_action_rmse_norm": c["metrics"].get("val_action_rmse_norm"), "selected": c is chosen,
             } for c in trained]
             record = persist(
@@ -2412,14 +2452,15 @@ def _run_loop(
                 # The realized range of every demonstration and relabel rollout collected so far.
                 "train_range": realized["train"],
                 **dev_report(dev_rows),
-                "candidates": [{"train_seed": c["train_seed"], "dev_pass_rate": c["dev"]["pass_rate"], "dev_passes": c["dev"]["passes"],
-                                "selected": c["selected"]} for c in candidates],
+                "candidates": [{"train_seed": c["train_seed"], "state_input": c["state_input"], "dev_pass_rate": c["dev"]["pass_rate"],
+                                "dev_passes": c["dev"]["passes"], "selected": c["selected"]} for c in candidates],
             })
             # Selection between iterations reads the development split only: the higher pass rate wins, then fewer
             # failed checks on the development starts. A full tie keeps the earlier iteration.
             if (dev_split["pass_rate"], -chosen["dev_failed_checks"]) > (best["dev_rate"], -best["dev_failed_checks"]):
                 best = {"iteration": it, "policy_id": record["id"], "folder": folder, "dev_rate": dev_split["pass_rate"],
-                        "dev_failed_checks": chosen["dev_failed_checks"], "held_rows": held_rows}
+                        "dev_failed_checks": chosen["dev_failed_checks"], "held_rows": held_rows,
+                        "state_input": chosen["config"].state_input}
             update(iterations=iterations, best_policy_id=best["policy_id"], realized_randomization=realized,
                    message=f"Iteration {it} finished: student passed {dev_split['passes']} of {dev_split['episodes']} development starts.")
             if dev_split["pass_rate"] >= target:
@@ -2428,6 +2469,9 @@ def _run_loop(
     # 5. Result, computed from the held-out split. Nothing is activated.
     check()
     result = _result(best["iteration"], held_starts, replay_held, one_held, best["held_rows"])
+    result["student_state_input"] = best.get("state_input", "current")
+    if result["student_state_input"] == "start":
+        result["sentence"] += " " + START_STUDENT_NOTE
     if planner_stopped is not None:
         done = planner_stopped["iteration"] - 1
         result["planner_stopped"] = planner_stopped

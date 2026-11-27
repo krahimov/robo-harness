@@ -12,7 +12,18 @@ Checkpoint folder:
   x_clip: 8.0}`. Extra keys are kept in `RuntimePolicy.meta` and ignored.
 - `weights.npz` keys: `W_in, b_in, W{i}_1, b{i}_1, W{i}_2, b{i}_2, W_out,
   b_out, _x_mean, _x_std, _x_mask, _y_mean, _y_std` for `i < num_blocks`.
-  Extra arrays are ignored.
+  Other arrays are ignored, except `_y_table` (below).
+
+Two optional parts, both off when their `policy.json` key is absent:
+
+- `state_input: "start"`. The policy reads the state of the episode's first
+  tick for the whole episode, with the current time phase. The first
+  observation it is given, an observation at phase 0 and any observation whose
+  phase is lower than the one before start a new episode. `phase_index` (default 0) is the phase's
+  position in the observation.
+- `command_table_ticks: T`, with a `_y_table` array of shape `(T, act_dim)`:
+  one command per control tick, to which the network output is added. The
+  tick is `round(phase * T)`, and ticks past the end use the last row.
 
 Math (float32 throughout):
 
@@ -20,6 +31,7 @@ Math (float32 throughout):
     h   = gelu(x @ W_in + b_in)
     h   = gelu(h + (gelu(h @ W{i}_1 + b{i}_1) @ W{i}_2 + b{i}_2))   for each block
     out = (h @ W_out + b_out) * _y_std + _y_mean
+    out[k] += _y_table[min(tick + k, T - 1)]                       with a command table
 
 `out` is reshaped step-major to `(chunk_size, act_dim)`: row k is the absolute
 `data.ctrl` command for k ticks ahead. `gelu` is the tanh approximation used by
@@ -44,6 +56,9 @@ POLICY_FORMAT = "robot-harness-vector-policy-v1"
 ACTION_SPACE = "ctrl_abs"
 POLICY_FILE = "policy.json"
 WEIGHTS_FILE = "weights.npz"
+STATE_INPUTS = ("current", "start")
+TABLE_KEY = "_y_table"
+MAX_TABLE_TICKS = 100_000
 
 # Sanity bounds on what a checkpoint may declare. They are far above anything
 # the trainer produces and only stop a malformed file from allocating a huge
@@ -87,6 +102,36 @@ def _positive_int(meta: Mapping[str, Any], key: str, upper: int) -> int:
     return value
 
 
+class StartMemory:
+    """Holds the first observation of an episode for a policy with `state_input: "start"`.
+
+    `apply(obs)` returns that first observation with the current phase put in.
+    A new episode starts at the first call, at phase 0 and whenever the phase
+    goes down.
+    """
+
+    def __init__(self, phase_index: int = 0):
+        self.phase_index = int(phase_index)
+        self.start: np.ndarray | None = None
+        self.last_phase = math.inf
+
+    def apply(self, obs: np.ndarray) -> np.ndarray:
+        phase = float(obs[self.phase_index])
+        if self.start is None or phase <= 0.0 or not phase >= self.last_phase:
+            self.start = np.array(obs, dtype=np.float32, copy=True)
+        self.last_phase = phase
+        held = self.start.copy()
+        held[self.phase_index] = obs[self.phase_index]
+        return held
+
+
+def table_rows(table: np.ndarray, phase: float, chunk_size: int) -> np.ndarray:
+    """Rows of a per-tick command table for the `chunk_size` ticks starting at `phase`: `(chunk_size, act_dim)`."""
+    ticks = len(table)
+    tick = int(round(phase * ticks)) if math.isfinite(phase) else 0
+    return table[np.clip(tick + np.arange(chunk_size), 0, ticks - 1)]
+
+
 class RuntimePolicy:
     """A loaded checkpoint. `predict_chunk(obs)` returns `(chunk_size, act_dim)` float32."""
 
@@ -110,6 +155,26 @@ class RuntimePolicy:
         self.x_clip: float = float(x_clip)
         self.action_space: str = ACTION_SPACE
         self.meta: dict[str, Any] = dict(meta)
+        self.state_input: str = meta.get("state_input", "current")
+        if self.state_input not in STATE_INPUTS:
+            raise PolicyFormatError(f"policy.json `state_input` must be one of {STATE_INPUTS}, got {self.state_input!r}")
+        phase_index = meta.get("phase_index", 0)
+        if isinstance(phase_index, bool) or not isinstance(phase_index, int) or not 0 <= phase_index < self.obs_dim:
+            raise PolicyFormatError(f"policy.json `phase_index` must be an observation index, got {phase_index!r}")
+        self.phase_index: int = phase_index
+        self.memory = StartMemory(phase_index) if self.state_input == "start" else None
+        self.table: np.ndarray | None = None
+        if meta.get("command_table_ticks") is not None:
+            ticks = _positive_int(meta, "command_table_ticks", MAX_TABLE_TICKS)
+            try:
+                table = np.asarray(weights[TABLE_KEY]) if TABLE_KEY in weights else None
+            except Exception as exc:
+                raise PolicyFormatError(f"weights.npz `{TABLE_KEY}` could not be read: {exc}") from exc
+            if table is None:
+                raise PolicyFormatError(f"weights.npz is missing `{TABLE_KEY}`, which `command_table_ticks` asks for")
+            if table.dtype.kind not in "fiu" or table.shape != (ticks, self.act_dim):
+                raise PolicyFormatError(f"weights.npz `{TABLE_KEY}` must be numeric with shape {(ticks, self.act_dim)}, got {table.shape}")
+            self.table = np.ascontiguousarray(table, dtype=np.float32)
 
         h, out_dim = self.hidden_dim, self.chunk_size * self.act_dim
         shapes: dict[str, tuple[int, ...]] = {
@@ -160,14 +225,23 @@ class RuntimePolicy:
         `obs` has shape `(obs_dim,)`. Returns float32 of shape
         `(chunk_size, act_dim)`, step-major. The result is not clipped to the
         actuator range and may be non-finite; the caller handles both.
+
+        With `state_input: "start"` the calls must follow the order of the
+        episode's ticks, because the first one fixes the state the policy reads.
         """
         obs = np.asarray(obs, dtype=np.float32)
         if obs.shape != (self.obs_dim,):
             raise ValueError(f"observation has shape {obs.shape}, expected ({self.obs_dim},)")
+        phase = float(obs[self.phase_index])
+        if self.memory is not None:
+            obs = self.memory.apply(obs)
         out = self.forward(self.normalize(obs[None]))[0]
         with np.errstate(invalid="ignore", over="ignore"):
             out = out * self.weights["_y_std"] + self.weights["_y_mean"]
-        return out.astype(np.float32).reshape(self.chunk_size, self.act_dim)
+            out = out.astype(np.float32).reshape(self.chunk_size, self.act_dim)
+            if self.table is not None:
+                out = out + table_rows(self.table, phase, self.chunk_size)
+        return out
 
 
 def load_policy_bytes(policy_json: bytes | str, weights_npz: bytes) -> RuntimePolicy:

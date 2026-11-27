@@ -28,6 +28,7 @@ from studio import author_providers, claude_provider, code_rollout, code_teacher
 from studio.code_rollout import RolloutCancelled
 from studio.code_teacher import CodeTeacherPlan, RandomizationSpec
 from studio.code_world import FRANKA_ZIPPER_BAG_CODE, GANTRY_REACH_CODE
+from studio.vector_policy import VectorTrainConfig
 from studio.general_world import general_embodiment_available
 from studio.vector_policy import load_vector_checkpoint
 
@@ -305,12 +306,21 @@ def test_randomization_and_plan_models_validate_their_ranges():
     raw, usage = code_teacher.default_planner({"iteration": 1, "history": []})
     first = CodeTeacherPlan.model_validate(raw)
     assert (first.dagger_rollouts, first.num_demos, first.train_seeds) == (0, 24, 1) and usage["model"] == "default-plan"
-    # A later iteration only runs under the development target: more demonstrations and three training seeds, no relabels.
+    # The default plan trains one student of each kind; a plan that does not say trains the current-state kind only.
+    assert first.state_inputs == ["current", "start"] and plan.state_inputs == ["current"]
+    # A later iteration only runs under the development target: more demonstrations and two seeds of each kind, no relabels.
     later = CodeTeacherPlan.model_validate(code_teacher.default_planner({"iteration": 2, "history": []})[0])
-    assert (later.dagger_rollouts, later.num_demos, later.train_seeds, later.pos_range_scale) == (0, 32, 3, 1.1)
+    assert (later.dagger_rollouts, later.num_demos, later.train_seeds, later.pos_range_scale) == (0, 32, 2, 1.1)
+    assert later.state_inputs == ["current", "start"]
+    # Kinds are trained in a fixed order whatever order the plan lists them in, and a kind is not trained twice.
+    assert CodeTeacherPlan(hypothesis="Both kinds.", state_inputs=["start", "current"]).state_inputs == ["current", "start"]
+    assert CodeTeacherPlan(hypothesis="Start only.", state_inputs=["start", "start"]).state_inputs == ["start"]
+    for bad in ({"state_inputs": []}, {"state_inputs": ["goal"]}, {"state_inputs": ["current", "start", "current"]}):
+        with pytest.raises(ValidationError):
+            CodeTeacherPlan(hypothesis="A valid plan.", **bad)
     third = CodeTeacherPlan.model_validate(code_teacher.default_planner({"iteration": 3, "history": []})[0])
     seeds = [plan.train_config.seed + j for plan in (first, later, third) for j in range(plan.train_seeds)]
-    assert len(set(seeds)) == len(seeds) == 7
+    assert len(set(seeds)) == len(seeds) == 5
 
 
 def test_sign_test_interval_and_verdict_rules():
@@ -638,7 +648,7 @@ def test_fake_brief_never_contains_held_out_information(data_dir):
             # The students an iteration trained are listed with development results only.
             assert ("candidates" in entry) == ("train_range" in entry) == (entry["iteration"] > 0)
             for candidate in entry.get("candidates", []):
-                assert set(candidate) == {"train_seed", "dev_pass_rate", "dev_passes", "selected"}
+                assert set(candidate) == {"train_seed", "state_input", "dev_pass_rate", "dev_passes", "selected"}
             # Counts, not only a rate, and every failed start: a planner once read six listed failures as "0 of 6".
             assert entry["dev"]["episodes"] == len(result["dev_seeds"])
             assert len(entry["dev_failures"]) == entry["dev"]["episodes"] - entry["dev"]["passes"]
@@ -887,7 +897,8 @@ def test_fake_training_seeds_are_chosen_on_development_starts_and_only_the_kept_
     assert [c["train_seed"] for c in candidates] == [7, 8, 9]
     assert [c["selected"] for c in candidates] == [False, True, False]          # 8 and 9 tie; the earlier seed is kept
     assert candidates[0]["dev"]["passes"] < candidates[1]["dev"]["passes"] == candidates[2]["dev"]["passes"] == 4
-    assert all(set(c) == {"train_seed", "dev", "dev_failed_checks", "val_action_rmse_norm", "selected"} for c in candidates)
+    assert all(set(c) == {"train_seed", "state_input", "dev", "dev_failed_checks", "val_action_rmse_norm", "selected"} for c in candidates)
+    assert {c["state_input"] for c in candidates} == {"current"}
     assert all(set(c["dev"]) == {"episodes", "passes", "pass_rate", "ci95"} for c in candidates)
     assert iteration["train_config"]["seed"] == 8 and iteration["dev"]["passes"] == 4
     assert result["result"]["best_iteration"] == 1 and result["result"]["holdout"]["best"]["passes"] == 8
@@ -2519,3 +2530,54 @@ def test_fake_a_camera_run_on_a_scene_without_a_robot_view_camera_ends_blocked(d
     assert storage.all_records("student_policy") == []
     # The default stays what it was: reading simulator state needs no camera.
     assert queue_run(scene["id"])["student_observation"] == "state"
+
+
+# ---------------------------------------------------------------------------
+# Students that read the start state only
+# ---------------------------------------------------------------------------
+
+def test_fake_the_kind_of_student_is_chosen_on_development_starts_and_the_result_says_which(data_dir):
+    scene = save_scene()
+    # Student 1 reads the current state and passes one development start; student 2 reads the start state and passes all.
+    rollout = _scripted_students(lambda student, split, offset: student == 2 or (student == 1 and split == "dev" and offset == 0))
+    result = run_loop(queue_run(scene["id"], dev=4, holdout=8), rollout,
+                      planner=make_planner(num_demos=8, dagger_rollouts=0, state_inputs=["start", "current"], train_config={"epochs": 10}))
+    assert result["status"] == "completed", result
+    iteration = result["iterations"][1]
+    assert [(c["state_input"], c["dev"]["passes"], c["selected"]) for c in iteration["candidates"]] == [("current", 1, False), ("start", 4, True)]
+    # A start-state student always trains with the command table; the current-state one does not unless the plan says so.
+    assert (iteration["train_config"]["state_input"], iteration["train_config"]["command_table"]) == ("start", True)
+    assert result["result"]["student_state_input"] == "start"
+    assert code_teacher.START_STUDENT_NOTE in result["result"]["sentence"] and result["message"] == result["result"]["sentence"]
+    assert result["result"]["holdout"]["best"]["passes"] == 8
+    record = storage.get("student_policy", iteration["policy_id"])
+    assert record["state_input"] == "start"
+    manifest = json.loads((data_dir / "policies" / record["checkpoint_dir"] / "policy.json").read_text())
+    assert (manifest["state_input"], manifest["command_table_ticks"]) == ("start", iteration["dataset"]["samples"] // iteration["dataset"]["demos"])
+    # The 1-demo baseline stays a current-state student without a table.
+    baseline = storage.get("student_policy", result["iterations"][0]["policy_id"])
+    assert baseline["state_input"] == "current"
+    # The discarded student left no record.
+    assert len(storage.all_records("student_policy")) == 2
+
+
+def test_fake_a_tie_between_the_kinds_keeps_the_student_that_reads_the_current_state(data_dir):
+    scene = save_scene()
+    rollout = _scripted_students(lambda student, split, offset: student >= 1)
+    result = run_loop(queue_run(scene["id"], dev=4, holdout=8), rollout,
+                      planner=make_planner(num_demos=8, dagger_rollouts=0, state_inputs=["current", "start"], train_config={"epochs": 10}))
+    assert result["status"] == "completed", result
+    iteration = result["iterations"][1]
+    assert [(c["state_input"], c["dev"]["passes"], c["selected"]) for c in iteration["candidates"]] == [("current", 4, True), ("start", 4, False)]
+    assert result["result"]["student_state_input"] == "current"
+    assert code_teacher.START_STUDENT_NOTE not in result["result"]["sentence"]
+
+
+def test_student_config_sets_the_kind_the_table_and_the_seed():
+    base = VectorTrainConfig(seed=7)
+    current = code_teacher.student_config(base, "current", "state", 50.0, 2)
+    assert (current.state_input, current.command_table, current.seed, current.chunk_size) == ("current", False, 9, 8)
+    start = code_teacher.student_config(base, "start", "state", 100.0, 0)
+    assert (start.state_input, start.command_table, start.seed, start.chunk_size, start.execute_steps) == ("start", True, 7, 16, 8)
+    # A plan may ask for the table on a current-state student too.
+    assert code_teacher.student_config(VectorTrainConfig(command_table=True), "current", "state", 50.0).command_table is True

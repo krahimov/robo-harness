@@ -13,6 +13,7 @@ Teacher → Student trains a student policy from a scripted teacher and measures
 - Code-scene students are **not servable** over `robot-harness-v2` (`servable: false`) and are never activated. `POST /api/teacher-student/policies/{id}/activate` returns 422 for them.
 - The dataset archive stored with each checkpoint has format `robot-harness-vector-v1`. It is this project's own layout, not a LeRobot dataset.
 - Relabelled states (the DAgger-style step) are counted separately and are never called verified demonstrations.
+- **A kept student may be one that does not react.** A run trains two kinds of student and keeps the one that passes more development starts. One kind reads the state at every tick. The other reads the state at the first tick and the clock only: it plans its commands from where things start, and nothing that happens afterwards changes them. The simulator is deterministic, so such a plan can pass every start in a range. It says nothing about coping with a disturbance during the episode, which no start here contains. The result says which kind was kept (see "Students that plan from the start").
 
 ## Requirements on the scene
 
@@ -109,7 +110,7 @@ Two example scenes meet the requirements: **Gantry reach** (`gantry-reach`, no r
    `salt` is `int(run_id[:6], 16) % 900_000`. The test starts used to be the six fixed seeds `9_000_000` to `9_000_005`, which a scene could be written to recognise. `p` is kept in the data folder (`teacher-student-probe-salt.json`), so the scene check a user sees and the one a run repeats use the same six starts, also after a restart. It used to be drawn again by every server process: two authored scenes were shown as eligible (4 of 6 valid starts; controller 4 of 6) and then blocked at run start by another server process (2 of 6 valid; controller 1 of 6). Two runs with different salts share no seed in any split. (Before this, the salt was added without the factor, so salts `s` and `s + 1` shared all but one start of every split.) Up to three times the requested number of candidates are tried; a shortfall ends the run as `invalid_starts`.
 4. **References on the same starts.** The scripted teacher, open-loop replay of the nominal commands, and a 1-demo student trained on the nominal episode with default settings. The nominal start is never an evaluation start.
 5. **Iterations.** Brief → plan → demonstrations on train starts (kept only when the teacher passed and the start was valid) → optional relabels → training → development evaluation → held-out evaluation.
-   - A plan can ask for several students (`train_seeds`, 1 to 5). They are trained on the same data and differ only in training seed. Each is run on the development starts, and the one with the most passes is kept (then the fewest failed checks, then the first seed).
+   - A plan can ask for several students: `train_seeds` (1 to 5) of each kind in `state_inputs` (`current`, `start` or both). They are trained on the same data. Each is run on the development starts, and the one with the most passes is kept (then the fewest failed checks, then a `current` student before a `start` one, then the first seed).
    - Only the kept student is run on the held-out starts, after it has been chosen. The others leave no checkpoint and no policy record. The iteration's `candidates` list shows every student with its development result.
 6. **Selection between iterations.** The highest development pass rate wins. When two iterations pass the same number of development starts, the one that failed fewer checks on them wins (a student that lifts the cube and drops it fails one check, one that never grasps it fails two); a full tie keeps the earlier iteration. The loop stops when the development rate reaches the target. The held-out split is never read for a decision, and the planner brief is built from development-side values only.
 7. **Result.** Computed from the held-out split. `student_better` requires more starts won by the student than by replay and a one-sided exact sign test p below 0.05; `replay_better` is the mirror; anything else is `no_difference`, which means a difference was not established, not that the two are equal. When the scripted teacher passed on no start that replay failed, the result says that the range does not test reacting to the scene.
@@ -129,17 +130,19 @@ An episode the sandbox could not run (after one retry) is never counted as a pas
   - If the planner fails after iteration 1 (a time-out, an unusable reply), the run ends `completed` with the best student so far. `result.planner_stopped` is `{iteration, reason}` and the result sentence says so. A failure before iteration 1 fails the run.
   - On the wide ranges measured below it did not do better than the default plan.
 - `planner: "default"` uses a fixed plan and no LLM.
-  - Iteration 1: 24 demonstrations over the evaluation range, one student with the default settings.
-  - A later iteration runs only while the best student is under the development target: 32 more demonstrations over a 10% wider range, and three students with different training seeds.
+  - Iteration 1: 24 demonstrations over the evaluation range, and two students trained on them: one that reads the current state and one that reads the start state only.
+  - A later iteration runs only while the best student is under the development target: 32 more demonstrations over a 10% wider range, and two students of each kind with different training seeds.
   - Relabel rollouts are off in every iteration. They made the pick-and-place student worse (see "What was tried").
 
-The plan may set the number of new demonstrations (0–64; 0 trains on the data already collected, for an iteration that only adds relabels or only tries other training seeds or settings), the demonstration range relative to the evaluation range (0.5–1.5), a friction range, the number of relabel rollouts (0–16, default 0), the number of training seeds (1–5, default 1) and the student's training settings. It cannot change the evaluation ranges, the evaluation starts or the checks.
+The plan may set the number of new demonstrations (0–64; 0 trains on the data already collected, for an iteration that only adds relabels or only tries other training seeds or settings), the demonstration range relative to the evaluation range (0.5–1.5), a friction range, the number of relabel rollouts (0–16, default 0), the number of training seeds (1–5, default 1), the kinds of student to train (`state_inputs`, default `["current"]`; the default plan asks for both) and the student's training settings. It cannot change the evaluation ranges, the evaluation starts or the checks.
 
 ### Student
 
 | Setting | Default |
 |---|---|
 | Observation | Time phase, `qpos`, `act`, `sensordata`. Velocities are off (`use_qvel: false`). |
+| State input (`state_input`) | `current`: the observation of each tick. `start`: the observation of the episode's first tick, held for the whole episode, with the current time phase. |
+| Command table (`command_table`) | Off for a `current` student. Always on for a `start` student: the mean command of the training episodes at each tick is stored with the checkpoint, the network is trained on what is left, and the student's command is the table row plus the network output. |
 | Feature scale | Standard deviation with a floor of 0.05 raw units. |
 | Network | Residual GELU MLP, hidden 128, 2 blocks. |
 | Output | 8 absolute commands per prediction, 4 executed before predicting again. These are ticks at 50 Hz or below; above 50 Hz both are scaled to keep the same time horizon (16 and 8 at 100 Hz, 16 at most). |
@@ -492,12 +495,104 @@ All 45 ready "Physics ..." scenes written by the four models, plus one Franka cu
 
 This is not comparable start for start with the earlier 17 runs: it covers every eligible scene, including 15 that had no run before, and the scenes rebuilt here are new revisions.
 
+### Students that plan from the start
+
+**Why the student learned nothing on 16 authored scenes.** The saved students of those runs were run again next to the scripted teacher, on held-out starts and on the starts they were trained on.
+
+- They failed on their own training starts as well (0 of 6 on most scenes). So this was not a failure to generalise to new starts.
+- The first departure from the teacher's path was usually a gripper or suction command going wrong, right after the arm had fallen a few hundredths of a radian behind. In the Opus pack-box scene the student closed the gripper on time, lagged slightly during a fast lift, and then sent gripper commands between open and closed.
+- On many of these scenes the teacher is a plan fixed at the start. Its commands at each tick are close to a linear function of where things started (unexplained share under 3% of the command range on demonstrations left out of the fit, pack-box scenes), and its gripper steps fall on the same tick in every demonstration.
+- A student that reads the current state has to recover that plan from a state that keeps changing, and it also reads things that do not matter, such as how an already placed item landed. Once the state differs a little from the demonstrations, its commands do.
+
+**The change.** Two additions to the student, both stored in the checkpoint:
+
+- **`state_input: "start"`.** The student reads the observation of the first tick for the whole episode, with the current time phase.
+- **`command_table`.** The mean command of the training episodes at each tick is kept as a table. The network is trained on what is left and its output is added to the table row. A command that is the same in every demonstration at a tick, such as a gripper step, is then reproduced exactly.
+
+A run trains both kinds on the same demonstrations (the default plan) and keeps the one that passes more development starts; on a tie it keeps the student that reads the current state. `result.student_state_input`, the result sentence and the tab say which kind was kept.
+
+**Offline comparison** on the demonstrations the earlier runs had saved (one student per cell, training seed 7, 8 starts used for nothing else, 6 on one scene; 34 scenes):
+
+| Student | Scenes at 8 of 8 | Starts passed, 16 weak scenes | Starts passed, 18 other scenes |
+|---|---|---|---|
+| Current state (the student before this change) | 10 | 15 of 126 | 97 of 144 |
+| Current state, with the table | 6 (of 31 run) | 31 of 104 (13 scenes) | 99 of 144 |
+| Start state, no table | 20 | 71 of 126 | 114 of 144 |
+| Start state, with the table | 20 | 88 of 126 | 125 of 144 |
+
+- The table matters for the start-state student on some scenes: three went from 0 to 8 of 8 with it (a gear assembly, a G1 factory and a quadruped scene) and one from 2 to 8.
+- The table did not clearly help the current-state student (it stayed far below the start-state one), so it is used for the start-state student only.
+- The start-state student was worse than the current-state one on two scenes (0 against 6 of 8 on a palletizing scene, 2 against 5 on the microwave scene). That is why a run trains both and chooses on development starts.
+- A student reading both the start and the current state was between the two on the 16 weak scenes: 25 of 126 without the table and 67 of 126 with it.
+
+**Through the product**, default plan, ±5 cm, 16 held-out starts, on fresh seed salts. "Before" is the earlier re-run of the same scene (other starts).
+
+| Scene | Before | Student | Teacher | Replay | Kept kind | Verdict |
+|---|---|---|---|---|---|---|
+| conveyor-pack (GPT-6.2 Astra) | 0/16 | 0/16 | 16/16 | 0/16 | `start` | `no_difference` |
+| conveyor-pack (Fable) | 0/16 | 14/16 | 16/16 | 6/16 | `start` | `student_better` |
+| dual-handover (Opus) | 0/16 | 16/16 | 16/16 | 0/16 | `start` | `student_better` |
+| g1-factory (Opus) | 0/16 | 14/16 | 14/16 | 12/16 | `start` | `no_difference` |
+| gear-assembly (GPT-6 Astra) | 0/16 | 16/16 | 16/16 | 0/16 | `start` | `student_better` |
+| go2-soccer (GPT-6 Astra) | 0/16 | 13/16 | 11/16 | 12/16 | `start` | `no_difference` |
+| pack-box (Fable) | 0/16 | 13/16 | 16/16 | 0/16 | `start` | `student_better` |
+| pack-box (Opus) | 0/16 | 14/16 | 16/16 | 0/16 | `start` | `student_better` |
+| palletize (GPT-6.2 Astra) | 0/16 | 2/16 | 16/16 | 0/16 | `start` | `no_difference` |
+| rube-goldberg (GPT-6 Astra) | 0/16 | 2/16 | 15/16 | 1/16 | `start` | `no_difference` |
+| conveyor-pack (Opus) | 4/16 | 13/16 | 16/16 | 2/16 | `start` | `student_better` |
+| g1-factory (GPT-6.2 Astra) | 4/16 | 9/16 | 14/16 | 1/16 | `start` | `student_better` |
+| gear-assembly (GPT-6.2 Astra) | 6/16 | 12/16 | 16/16 | 0/16 | `start` | `student_better` |
+| rube-goldberg (Opus) | 6/16 | 15/16 | 16/16 | 5/16 | `start` | `student_better` |
+| pack-box (GPT-6.2 Astra) | 7/16 | 16/16 | 16/16 | 0/16 | `start` | `student_better` |
+| tool-case (Fable) | 7/16 | 16/16 | 16/16 | 0/16 | `start` | `student_better` |
+| microwave (GPT-6.2 Astra) | 10/16 | 12/16 | 11/16 | 4/16 | `start` | `student_better` |
+| tool-case (GPT-6.2 Astra) | 10/16 | 10/16 | 16/16 | 0/16 | `start` | `student_better` |
+| gear-assembly (Opus) | 11/16 | 11/16 | 16/16 | 0/16 | `current` | `student_better` |
+| dual-handover (GPT-6.2 Astra) | 13/16 | 14/16 | 16/16 | 0/16 | `start` | `student_better` |
+| gear-assembly (Fable) | 13/16 | 13/16 | 16/16 | 0/16 | `current` | `student_better` |
+| mars-rover (GPT-6 Astra) | 13/16 | 16/16 | 16/16 | 13/16 | `current` | `no_difference` |
+| palletize (GPT-6 Astra) | 13/16 | 16/16 | 16/16 | 0/16 | `start` | `student_better` |
+| palletize (Fable) | 13/16 | 8/16 | 16/16 | 0/16 | `start` | `student_better` |
+| tool-case (GPT-6 Astra) | 14/16 | 16/16 | 16/16 | 7/16 | `start` | `student_better` |
+| conveyor-pack (GPT-6 Astra) | 15/16 | 16/16 | 16/16 | 14/16 | `start` | `no_difference` |
+| g1-factory (Fable) | 15/16 | 16/16 | 16/16 | 16/16 | `current` | `no_difference` |
+| dual-handover (GPT-6 Astra) | 16/16 | 16/16 | 16/16 | 2/16 | `start` | `student_better` |
+| g1-factory (GPT-6 Astra) | 16/16 | 13/16 | 16/16 | 16/16 | `current` | `no_difference` |
+| go2-soccer (GPT-6.2 Astra) | 16/16 | 13/16 | 16/16 | 13/16 | `current` | `no_difference` |
+| go2-soccer (Fable) | 16/16 | 16/16 | 16/16 | 11/16 | `current` | `student_better` |
+| mars-rover (GPT-6.2 Astra) | 16/16 | 16/16 | 16/16 | 10/16 | `current` | `student_better` |
+| mars-rover (Fable) | 16/16 | 16/16 | 16/16 | 15/16 | `current` | `no_difference` |
+| mars-rover (Opus) | 16/16 | 16/16 | 16/16 | 7/16 | `current` | `student_better` |
+| pack-box (GPT-6 Astra) | 16/16 | 15/16 | 16/16 | 6/16 | `start` | `student_better` |
+| palletize (Opus) | 16/16 | 16/16 | 16/16 | 0/16 | `current` | `student_better` |
+| rube-goldberg (GPT-6.2 Astra) | 16/16 | 14/16 | 16/16 | 2/16 | `start` | `student_better` |
+| scratch-franka-cube-bin | 16/16 | 16/16 | 16/16 | 3/16 | `current` | `student_better` |
+| tool-case (Opus) | 16/16 | 14/16 | 16/16 | 4/16 | `current` | `student_better` |
+
+| | Before | After |
+|---|---|---|
+| Held-out starts passed by the kept student, 39 scenes | 366 of 624 | 514 of 624 |
+| Scenes at 13 of 16 or more | 20 | 30 |
+| Scenes at 7 of 16 or fewer | 16 | 3 |
+| `student_better` / `no_difference` / `replay_better` | 19 / 17 / 3 | 28 / 11 / 0 |
+
+- The scripted teacher passed 609 of 624 and replay 182 of 624 on the same starts.
+- The start-state student was kept on 26 scenes and the current-state one on 13. At iteration 1 the start-state students passed 182 of 312 development starts and the current-state ones 103.
+- Six scenes scored lower than before, on other starts: 13 → 8, 16 → 13 twice, 16 → 14 twice and 16 → 15. The 13 → 8 scene is the palletizing scene named above; its run kept a start-state student that passed 6 of 8 development starts, against 5 for the best current-state one.
+- Three scenes stayed at 0 to 2 of 16 (a conveyor scene with 62 actuators, a palletizing scene, a chain-reaction scene) while their teachers passed 15 or 16. On two of them the scene check had warned that the teacher's own commands, played back, fail on some starts (`control_rate_limits_starts`), so a student that cannot react cannot pass those. They were not diagnosed further.
+- The two built-in examples, two runs each: 16 of 16 held-out in all four, `student_better`, current-state student kept (both kinds tied on development starts).
+- 15 runs stopped after one iteration, 10 after two and 14 used all three. A run now trains two students in iteration 1 and four in a later one, where it trained one and three before.
+
+**What a start-state student is not.** It does not react. Its commands depend on the first observation and the clock, so a push, a slip or a late object after the first tick changes nothing it does. It passes here because the simulator is deterministic and every start differs only in where things begin. Friction is not in the observation, so a friction range is something it cannot see at all. A run whose kept student is of this kind shows a plan that adapts to the start, not a controller that copes with disturbances; no run here tests the second.
+
 ## Limits
 
 - **Wide ranges stay below the teacher.** On the pick-and-place example at ±25 cm, and at ±20 cm with yaw and friction, the kept students passed 82 and 81 of 96 held-out starts against 90 and 92 for the teacher, after the control-rate change (about 73% before it). The rate check uses 18 test starts, so it can still miss a small hard region, and it stops at 100 Hz.
 - **The Claude planner has not been shown to beat the default plan** on any range measured. Its runs took 1.5 to 3 times as long; the time follows the number of students its plan trains, not the LLM calls (about 30 seconds in one measured run).
 - **The built-in G1 and Go2 templates are not good sources yet.** In one run the G1 template ended `no_difference` (student 13/16, replay 9/16, teacher 16/16), and the Go2 template is blocked at ±5 cm with `invalid_starts`.
-- **Authored scenes do not all work.** In the later re-run 39 of 45 reached an eligible state (19 of them after one or two rebuilds); the student beat replay on 19 of the 39 and passed at least 13 of 16 held-out starts on 20, but passed 7 or fewer on 16. In the first pass 34 of 41 reached an eligible state (13 of them only after one to three rebuilds), and the student beat replay on 11 of 17 completed runs. On three it passed 0 to 2 of 16 while the teacher passed 16, and on one it passed 0 of 16 while replay passed 14.
+- **A kept start-state student does not react to anything after the first tick** (see "Students that plan from the start"). No run tests a disturbance during the episode.
+- **Three authored scenes are still not learned** (0 to 2 of 16 held-out with either kind of student), and the student stayed 4 or more starts below its teacher on 5 more of the 39.
+- **Authored scenes do not all work.** With both kinds of student the kept one passed 514 of 624 held-out starts over 39 scenes and beat replay on 28. In the re-run before that 39 of 45 reached an eligible state (19 of them after one or two rebuilds); the student beat replay on 19 of the 39 and passed at least 13 of 16 held-out starts on 20, but passed 7 or fewer on 16. In the first pass 34 of 41 reached an eligible state (13 of them only after one to three rebuilds), and the student beat replay on 11 of 17 completed runs. On three it passed 0 to 2 of 16 while the teacher passed 16, and on one it passed 0 of 16 while replay passed 14.
 - **A rebuild can change the task checks.** The `checks_changed` warning compares `measure_outcome`, its constants and its helpers with the direct parent only. It does not see a change in what the controller records for the checks.
 - Scenes authored before this feature mostly set simulator state at runtime and need a rewrite with the fix request.
 - The tuning and the "what was tried" tables above are for two example scenes at one range each (±5 cm and ±8 cm, position only). Rotation and friction were measured on the pick-and-place example only.

@@ -62,6 +62,15 @@ class VectorTrainConfig(StrictModel):
         description="`state`: the simulator's positions, including every object's exact pose. `robot_view`: the robot's own "
                     "joints plus what its `robot_view` camera reports about the movable objects (seen or not, and where in "
                     "the camera's frame while seen). No object pose is read from the simulator.")
+    state_input: Literal["current", "start"] = Field(
+        default="current",
+        description="`current`: the state at every tick, so the student reacts to what happens. `start`: the state at the "
+                    "episode's first tick, held for the whole episode, plus the clock. That student plans from where things "
+                    "start and does not react to anything afterwards.")
+    command_table: bool = Field(
+        default=False,
+        description="Keep the mean command of the training episodes at each tick as a table and train the network on what "
+                    "is left. The student's command is the table row for the tick plus the network output.")
     x_std_floor: float = Field(default=0.05, ge=0.001, le=1.0, description="Smallest feature scale, in raw observation units.")
     max_train_samples: int = Field(default=60000, ge=2000, le=120000)
     seed: int = Field(default=7, ge=0, le=2**31 - 1)
@@ -97,6 +106,44 @@ def normalize_layout(obs_layout: list[dict[str, Any]], obs_dim: int) -> list[dic
     if not layout:
         raise ValueError("obs_layout must list the observation segments")
     return layout
+
+
+def phase_index(obs_layout: list[dict[str, Any]]) -> int:
+    """Position of the time phase in the observation (0 when the layout names no phase)."""
+    for item in obs_layout or []:
+        if str(item["name"]) == "phase" and int(item["size"]) > 0:
+            return int(item["start"])
+    return 0
+
+
+def hold_start(obs: np.ndarray, phase_at: int) -> np.ndarray:
+    """The observations a `state_input: "start"` student reads: the first row at every tick, with each tick's own phase."""
+    held = np.repeat(obs[:1], len(obs), axis=0)
+    held[:, phase_at] = obs[:, phase_at]
+    return held
+
+
+def command_table(episodes: list[tuple[np.ndarray, np.ndarray]], members: list[int]) -> np.ndarray:
+    """Mean command of the given episodes at each tick: `(ticks, act_dim)`, over the episodes that reach the tick.
+
+    Rows with a non-finite command are left out. A tick no episode covers
+    repeats the last covered row.
+    """
+    ticks = max(len(episodes[e][1]) for e in members)
+    act_dim = episodes[members[0]][1].shape[1]
+    total = np.zeros((ticks, act_dim), dtype=np.float64)
+    count = np.zeros((ticks, 1), dtype=np.float64)
+    for e in members:
+        actions = episodes[e][1]
+        good = np.isfinite(actions).all(axis=1)
+        total[: len(actions)][good] += actions[good]
+        count[: len(actions)][good] += 1.0
+    table = total / np.maximum(count, 1.0)
+    covered = count[:, 0] > 0
+    if not covered.all() and covered.any():
+        last = np.maximum.accumulate(np.where(covered, np.arange(ticks), -1))
+        table = table[np.where(last >= 0, last, int(np.argmax(covered)))]
+    return table.astype(np.float32)
 
 
 def segment_mask(obs_layout: list[dict[str, Any]], obs_dim: int, use_qvel: bool, observe: str = "state") -> tuple[np.ndarray, list[str]]:
@@ -196,6 +243,10 @@ class VectorPolicy:
         self.x_mask, self.segments_used = segment_mask(self.obs_layout, self.obs_dim, config.use_qvel, config.observe)
         self.y_mean = np.zeros(self.out_dim, dtype=np.float32)
         self.y_std = np.ones(self.out_dim, dtype=np.float32)
+        self.phase_index = phase_index(self.obs_layout)
+        # Per-tick command table `(ticks, act_dim)` when `config.command_table` is set; the trainer fills it.
+        self.y_table: np.ndarray | None = None
+        self.memory = runtime.StartMemory(self.phase_index) if config.state_input == "start" else None
 
     def normalize(self, obs: np.ndarray) -> np.ndarray:
         """Scaled, clipped and masked network input for `obs` of shape `(..., obs_dim)`."""
@@ -224,21 +275,33 @@ class VectorPolicy:
         return h @ p["W_out"] + p["b_out"], cache
 
     def predict_chunk(self, obs: np.ndarray) -> np.ndarray:
-        """Next `chunk_size` absolute commands for one observation: float32 `(chunk_size, act_dim)`."""
+        """Next `chunk_size` absolute commands for one observation: float32 `(chunk_size, act_dim)`.
+
+        Same result as `vector_policy_runtime.RuntimePolicy.predict_chunk`. With `state_input: "start"` the calls
+        must follow the order of the episode's ticks.
+        """
         obs = np.asarray(obs, dtype=np.float32)
         if obs.shape != (self.obs_dim,):
             raise ValueError(f"observation has shape {obs.shape}, expected ({self.obs_dim},)")
+        phase = float(obs[self.phase_index])
+        if self.memory is not None:
+            obs = self.memory.apply(obs)
         out, _ = self.forward(self.normalize(obs[None]))
-        out = out[0] * self.y_std + self.y_mean
-        return out.astype(np.float32).reshape(self.config.chunk_size, self.act_dim)
+        out = (out[0] * self.y_std + self.y_mean).astype(np.float32).reshape(self.config.chunk_size, self.act_dim)
+        if self.y_table is not None:
+            out = out + runtime.table_rows(self.y_table, phase, self.config.chunk_size)
+        return out
 
     def arrays(self) -> dict[str, np.ndarray]:
         """Everything `weights.npz` holds, under the runtime's key names."""
-        return {
+        arrays = {
             **self.params,
             "_x_mean": self.x_mean, "_x_std": self.x_std, "_x_mask": self.x_mask,
             "_y_mean": self.y_mean, "_y_std": self.y_std,
         }
+        if self.y_table is not None:
+            arrays[runtime.TABLE_KEY] = self.y_table
+        return arrays
 
     def weight_sha256(self) -> str:
         hasher = hashlib.sha256()
@@ -250,7 +313,7 @@ class VectorPolicy:
 
     def manifest(self) -> dict[str, Any]:
         """The fields `vector_policy_runtime` requires in `policy.json`."""
-        return {
+        manifest = {
             "format": POLICY_FORMAT,
             "obs_dim": self.obs_dim,
             "act_dim": self.act_dim,
@@ -261,6 +324,11 @@ class VectorPolicy:
             "action_space": runtime.ACTION_SPACE,
             "x_clip": X_CLIP,
         }
+        manifest["state_input"] = self.config.state_input
+        manifest["phase_index"] = self.phase_index
+        if self.y_table is not None:
+            manifest["command_table_ticks"] = int(len(self.y_table))
+        return manifest
 
 
 def _episode_arrays(episode: dict[str, Any], obs_dim: int | None, act_dim: int | None) -> tuple[np.ndarray, np.ndarray]:
@@ -319,6 +387,11 @@ def train_vector_policy(
     - Whole episodes are held out for validation (10%, at least one) when there
       are at least five; otherwise the validation metrics are `None`.
     - Rows with a non-finite value are dropped.
+    - `config.state_input == "start"`: every row of an episode reads that
+      episode's first observation, with the row's own phase.
+    - `config.command_table`: the mean command of the training episodes at each
+      tick is subtracted from every target (validation targets too) and kept on
+      the policy, which adds it back when it predicts.
     """
     if not episodes:
         raise ValueError("At least one training episode is required")
@@ -331,12 +404,21 @@ def train_vector_policy(
     assert obs_dim is not None and act_dim is not None
     if act_dim < 1:
         raise ValueError("The scene has no actuators to command")
+    phase_at = phase_index(normalize_layout(obs_layout, obs_dim))
+    if config.state_input == "start":
+        arrays = [(hold_start(obs, phase_at), actions) for obs, actions in arrays]
 
     split_rng = np.random.default_rng([config.seed, 2])
     order = split_rng.permutation(len(arrays))
     val_count = max(1, int(round(0.1 * len(arrays)))) if len(arrays) >= 5 else 0
     val_members = sorted(int(i) for i in order[:val_count])
     train_members = sorted(int(i) for i in order[val_count:])
+
+    y_table = None
+    if config.command_table:
+        y_table = command_table(arrays, train_members)
+        last = len(y_table) - 1
+        arrays = [(obs, actions - y_table[np.minimum(np.arange(len(actions)), last)]) for obs, actions in arrays]
 
     cap = sample_cap(config, obs_dim, act_dim)
     val_cap = max(1, cap // 10) if val_members else 0
@@ -350,6 +432,7 @@ def train_vector_policy(
         raise ValueError("No finite training samples were found in the episodes")
 
     policy = VectorPolicy(obs_dim, act_dim, config, obs_layout, rng=np.random.default_rng(config.seed))
+    policy.y_table = y_table
     x_sd = x_train.std(axis=0)
     policy.x_mean = x_train.mean(axis=0).astype(np.float32)
     policy.x_std = np.maximum(x_sd, config.x_std_floor).astype(np.float32)
@@ -482,6 +565,9 @@ def load_vector_checkpoint(folder: Path) -> tuple[VectorPolicy, dict[str, Any]]:
     policy.x_mask = loaded.weights["_x_mask"].copy()
     policy.y_mean = loaded.weights["_y_mean"].copy()
     policy.y_std = loaded.weights["_y_std"].copy()
+    policy.y_table = None if loaded.table is None else loaded.table.copy()
+    if (loaded.state_input, loaded.table is not None) != (config.state_input, config.command_table):
+        raise ValueError("Checkpoint config does not match its declared state input and command table")
     if manifest.get("obs_segments_used") is not None:
         policy.segments_used = [str(name) for name in manifest["obs_segments_used"]]
     expected = manifest.get("policy_sha256")

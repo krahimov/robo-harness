@@ -358,3 +358,101 @@ def test_a_robot_view_checkpoint_keeps_its_mask_through_save_and_load(tmp_path):
     before = loaded.predict_chunk(probe)
     probe[3:10] += 5.0                                               # move the object's simulator pose: nothing may change
     assert np.array_equal(loaded.predict_chunk(probe), before)
+
+
+# ---------------------------------------------------------------------------
+# Students that read the start state, and the per-tick command table
+# ---------------------------------------------------------------------------
+
+def scripted_episode(seed: int, ticks: int = 40) -> dict:
+    """A time-scripted controller: a square wave on actuator 1 at fixed ticks, and on actuator 0 a ramp scaled by where
+    the object started (`qpos[0]` at tick 0). The object then moves, so its current position says little."""
+    rng = np.random.default_rng(seed)
+    start = float(rng.uniform(-1.0, 1.0))
+    t = np.arange(ticks)
+    obs = np.zeros((ticks, OBS_DIM), dtype=np.float32)
+    obs[:, 0] = t / ticks
+    obs[:, 1] = start
+    obs[1:, 1] += rng.normal(0.0, 1.0, ticks - 1)             # after the first tick the object is somewhere else
+    obs[:, 2:4] = rng.uniform(-1.0, 1.0, (ticks, 2))
+    actions = np.zeros((ticks, ACT_DIM), dtype=np.float32)
+    actions[:, 0] = start * t / ticks
+    actions[:, 1] = np.where((t // 5) % 2 == 0, 0.0, 255.0)   # steps every five ticks, the same in every episode
+    return {"obs": obs, "actions": actions, "source": "demo", "seed": seed}
+
+
+def roll(policy, obs: np.ndarray) -> np.ndarray:
+    """First command of each prediction along an episode, in tick order."""
+    return np.stack([policy.predict_chunk(row)[0] for row in obs])
+
+
+def test_command_table_is_the_per_tick_mean_and_carries_the_steps_exactly(tmp_path):
+    episodes = [scripted_episode(s) for s in range(24)]
+    cfg = small_config(command_table=True, state_input="start", epochs=150)
+    policy, _ = train_vector_policy(episodes, LAYOUT, cfg)
+    assert policy.y_table is not None and policy.y_table.shape == (40, ACT_DIM)
+    # The square wave is the same in every episode, so the table holds it and the network has nothing to add.
+    assert np.array_equal(policy.y_table[:, 1], episodes[0]["actions"][:, 1])
+    fresh = scripted_episode(99)
+    predicted = roll(policy, fresh["obs"])
+    assert np.max(np.abs(predicted[:, 1] - fresh["actions"][:, 1])) < 1.0
+    # The ramp depends on the start, which the student still reads at the last tick although the object has moved.
+    assert np.max(np.abs(predicted[:, 0] - fresh["actions"][:, 0])) < 0.25
+
+    # The same data without either: the network blurs the square wave (commands run 0 to 255) and cannot tell the
+    # ramp's slope from where the object is now.
+    plain, _ = train_vector_policy(episodes, LAYOUT, small_config(epochs=150))
+    plain_predicted = roll(plain, fresh["obs"])
+    assert np.max(np.abs(plain_predicted[:, 1] - fresh["actions"][:, 1])) > 50.0
+    assert np.max(np.abs(plain_predicted[:, 0] - fresh["actions"][:, 0])) > 0.4
+
+    folder = save_vector_checkpoint(tmp_path / "ckpt", policy, {})
+    manifest = json.loads((folder / "policy.json").read_text())
+    assert (manifest["state_input"], manifest["phase_index"], manifest["command_table_ticks"]) == ("start", 0, 40)
+    served = vector_policy_runtime.load_policy(folder)
+    assert np.array_equal(roll(served, fresh["obs"]), roll(policy, fresh["obs"]))
+    reloaded, _ = load_vector_checkpoint(folder)
+    assert reloaded.weight_sha256() == policy.weight_sha256()
+    assert np.array_equal(roll(reloaded, fresh["obs"]), predicted)
+
+    # The table is part of the hash, and a checkpoint that asks for a table it does not carry is refused.
+    changed = VectorPolicy(OBS_DIM, ACT_DIM, cfg, LAYOUT)
+    changed.params, changed.y_table = policy.params, policy.y_table + 1.0
+    assert changed.weight_sha256() != policy.weight_sha256()
+    with np.load(folder / "weights.npz", allow_pickle=False) as archive:
+        kept = {key: archive[key] for key in archive.files if key != vector_policy_runtime.TABLE_KEY}
+    np.savez(folder / "weights.npz", **kept)
+    with pytest.raises(vector_policy_runtime.PolicyFormatError, match="_y_table"):
+        vector_policy_runtime.load_policy(folder)
+
+
+def test_start_student_reads_the_first_observation_until_the_phase_goes_back():
+    episodes = [scripted_episode(s) for s in range(8)]
+    policy, _ = train_vector_policy(episodes, LAYOUT, small_config(state_input="start", epochs=20))
+    a, b = scripted_episode(50)["obs"], scripted_episode(51)["obs"]
+    first = policy.predict_chunk(a[0])
+    # Later ticks: only the phase of the row matters, not its state.
+    mixed = b[7].copy()
+    mixed[0] = a[7, 0]
+    assert np.array_equal(policy.predict_chunk(a[7]), policy.predict_chunk(mixed))
+    # A lower phase starts a new episode, and the same episode again gives the same commands.
+    assert np.array_equal(policy.predict_chunk(a[0]), first)
+    assert not np.array_equal(policy.predict_chunk(b[0]), first)
+
+    current, _ = train_vector_policy(episodes, LAYOUT, small_config(epochs=20))
+    assert current.memory is None and current.y_table is None
+    assert not np.array_equal(current.predict_chunk(a[7]), current.predict_chunk(mixed))
+
+
+def test_command_table_skips_missing_ticks_and_non_finite_rows():
+    from studio.vector_policy import command_table
+
+    full = np.arange(12, dtype=np.float32).reshape(6, 2)
+    short = full[:3] + 10.0
+    broken = full.copy()
+    broken[4] = np.nan
+    obs = np.zeros((6, 3), np.float32)
+    table = command_table([(obs, full), (obs[:3], short), (obs, broken)], [0, 1, 2])
+    assert table.shape == (6, 2)
+    assert np.allclose(table[0], (full[0] * 2 + short[0]) / 3)
+    assert np.allclose(table[4], full[4]) and np.allclose(table[5], full[5])
