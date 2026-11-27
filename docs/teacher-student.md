@@ -459,12 +459,45 @@ The camera student ended at 24 and 23 of 24, against 24 and 24. It needed more i
 
 None of these changes was re-measured on the authored scenes: they are covered by unit tests only. Whether the new fix requests do better than the hand-typed follow-up, and whether 600 seconds is enough for the rebuilds that timed out, is not known.
 
+### Authored scenes, re-run on the later code
+
+All 45 ready "Physics ..." scenes written by the four models, plus one Franka cube-to-bin scene authored from a plain prompt, were taken through the same path again on the code as of the control-rate change (state-reading student, default plan, ±5 cm, 8 development and 16 held-out starts, up to 3 iterations). Blocked scenes were sent the product's own fix request, up to three times, with Claude Opus 5.5 as the author.
+
+**Reaching eligible**
+
+| | Scenes |
+|---|---|
+| Eligible at the first scene check | 20 of 45 |
+| Eligible after one rebuild | 14 |
+| Eligible after two rebuilds | 5 |
+| Still blocked after three rebuilds | 5 (four `teacher_fails_nominal`, one `weak_teacher`) |
+| Author did not finish | 1 |
+
+- First blockers: `invalid_starts` 9, `teacher_fails_nominal` 8, `control_rate_insufficient` 7, `weak_teacher` 1.
+- 41 fix requests were sent, all the product's own text. 39 came back with a scene and 26 of those passed their own verification. By blocker: `control_rate_insufficient` 8 of 8 rebuilt scenes verified, `weak_teacher` 3 of 3, `invalid_starts` 10 of 12, `teacher_fails_nominal` 5 of 17.
+
+**Runs on the 39 eligible scenes**
+
+| Verdict | Scenes |
+|---|---|
+| `student_better` | 19 |
+| `no_difference` | 17 |
+| `replay_better` | 3 |
+
+- **The student passed at least 13 of 16 held-out starts on 20 of the 39 scenes.** On 6 of those 20, replay passed nearly as many, so the verdict was `no_difference`.
+- **On 16 scenes the student passed 7 or fewer** while the controller passed 10 to 16. Eleven of them passed 0. These include packing, conveyor and handover scenes from every model. Why the student does not learn them has not been diagnosed.
+- On the remaining 3 it passed 10 or 11 of 16.
+- The control rate was raised by the range check on 8 scenes, and 8 runs carried `control_rate_limits_starts`.
+- Run times were 24 to 723 seconds, median about 250, on a laptop doing other work.
+
+This is not comparable start for start with the earlier 17 runs: it covers every eligible scene, including 15 that had no run before, and the scenes rebuilt here are new revisions.
+
 ## Limits
 
 - **Wide ranges stay below the teacher.** On the pick-and-place example at ±25 cm, and at ±20 cm with yaw and friction, the kept students passed 82 and 81 of 96 held-out starts against 90 and 92 for the teacher, after the control-rate change (about 73% before it). The rate check uses 18 test starts, so it can still miss a small hard region, and it stops at 100 Hz.
 - **The Claude planner has not been shown to beat the default plan** on any range measured. Its runs took 1.5 to 3 times as long; the time follows the number of students its plan trains, not the LLM calls (about 30 seconds in one measured run).
 - **The built-in G1 and Go2 templates are not good sources yet.** In one run the G1 template ended `no_difference` (student 13/16, replay 9/16, teacher 16/16), and the Go2 template is blocked at ±5 cm with `invalid_starts`.
-- **Authored scenes do not all work.** 34 of 41 reached an eligible state (13 of them only after one to three rebuilds), and the student beat replay on 11 of 17 completed runs. On three it passed 0 to 2 of 16 while the teacher passed 16, and on one it passed 0 of 16 while replay passed 14.
+- **Authored scenes do not all work.** In the later re-run 39 of 45 reached an eligible state (19 of them after one or two rebuilds); the student beat replay on 19 of the 39 and passed at least 13 of 16 held-out starts on 20, but passed 7 or fewer on 16. In the first pass 34 of 41 reached an eligible state (13 of them only after one to three rebuilds), and the student beat replay on 11 of 17 completed runs. On three it passed 0 to 2 of 16 while the teacher passed 16, and on one it passed 0 of 16 while replay passed 14.
 - **A rebuild can change the task checks.** The `checks_changed` warning compares `measure_outcome`, its constants and its helpers with the direct parent only. It does not see a change in what the controller records for the checks.
 - Scenes authored before this feature mostly set simulator state at runtime and need a rewrite with the fix request.
 - The tuning and the "what was tried" tables above are for two example scenes at one range each (±5 cm and ±8 cm, position only). Rotation and friction were measured on the pick-and-place example only.
