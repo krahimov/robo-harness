@@ -607,7 +607,22 @@ Every run now ends with a second pass over its held-out starts in which the harn
 - **Current-state students keep most of it**: 68% of the disturbed starts, against 92% undisturbed, although no demonstration contained a disturbance. Scene by scene it ran from 1 of 16 to 16 of 16.
 - **The two built-in examples** (current-state student kept, four runs): gantry 16 of 16 in both, pick-and-place 11 and 9 of 16, teachers 16 of 16.
 - **Three scenes could not be measured**: their objects ride a conveyor or are moved from the first instant, so there is no time before the controller reaches them.
-- So the two kinds trade against each other. On these scenes the start-state student is the one that passes undisturbed starts, and the current-state student is the one that reacts. No student here does both on the scenes where the first kind was needed; training a current-state student on demonstrations that contain such moves has not been tried.
+- So the two kinds trade against each other. On these scenes the start-state student is the one that passes undisturbed starts, and the current-state student is the one that reacts. No student here does both on the scenes where the first kind was needed.
+
+**Tried, not adopted: demonstrations that contain the move.** Offline on 15 scenes (the saved demonstrations of the confirmation runs plus 32 teacher demonstrations with one object moved; one student per cell, training seed 7; 12 starts used for nothing else, scored undisturbed and with the move):
+
+| Student | Undisturbed | Object moved |
+|---|---|---|
+| Scripted teacher | 178 of 180 | 155 of 174 |
+| Start state, with the table | 164 of 180 | 48 of 173 |
+| Current state | 67 of 180 | 37 of 171 |
+| Current state, with the moved demonstrations | 63 of 180 | 53 of 174 |
+| Start and current state, with the table | 126 of 180 | 36 of 173 |
+| Start and current state, with the table and the moved demonstrations | 121 of 180 | 57 of 174 |
+
+- The moved demonstrations raised the disturbed score a little (37 to 53, and 36 to 57) and did nothing for the undisturbed one. No student passed both: the best on disturbed starts passed a third of them, against 89% for the teachers.
+- It worked on single scenes. The pick-and-place example went from 12 and 7 of 12 to 12 and 12 with the moved demonstrations, and one tool-case scene reached 12 of 12 and 7 of 10 with the start-and-current student. It also lost one scene that had worked (12 and 11 of 12 to 1 and 0).
+- The limit is the current-state student itself: on these scenes it passes 37% of undisturbed starts, so there is little for the extra demonstrations to build on. Neither the moved demonstrations nor the start-and-current input is in the product.
 
 ## Limits
 
