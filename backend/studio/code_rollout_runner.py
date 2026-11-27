@@ -657,6 +657,86 @@ def _yaw_between(quat: np.ndarray, reference: np.ndarray) -> float:
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
 
 
+# A body counts as not yet touched while it is within this distance of where it started.
+UNTOUCHED_M = 0.002
+
+
+def parse_disturbance(raw: Any) -> dict[str, Any] | None:
+    """Validate the job's `disturbance`. Raises ValueError with a readable reason.
+
+    `{"pos_xy_m": r, "latest_s": {body: seconds}}`: one of the named bodies is moved once, by between r/2 and r in
+    the horizontal plane, at a control tick after the first and no later than its `latest_s`.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) - {"pos_xy_m", "latest_s"}:
+        raise ValueError("disturbance must be null or {pos_xy_m, latest_s}")
+    pos = _number(raw.get("pos_xy_m"))
+    if pos is None or not 0.0 < pos <= MAX_POS_XY_M:
+        raise ValueError(f"disturbance.pos_xy_m must be a number above 0 and at most {MAX_POS_XY_M}")
+    latest = raw.get("latest_s")
+    if not isinstance(latest, dict) or any(not isinstance(k, str) or _number(v) is None or _number(v) < 0 for k, v in latest.items()):
+        raise ValueError("disturbance.latest_s must map body names to seconds")
+    return {"pos_xy_m": pos, "latest_s": {k: float(v) for k, v in latest.items()}}
+
+
+def _subtree_penetration(model, data, body_id: int) -> float:
+    """Deepest contact penetration involving the body or anything attached below it."""
+    deepest = 0.0
+    for c in range(int(data.ncon)):
+        contact = data.contact[c]
+        for geom in (int(contact.geom[0]), int(contact.geom[1])):
+            owner = int(model.geom_bodyid[geom])
+            if owner == body_id or body_id in _ancestors(model, owner):
+                deepest = max(deepest, -float(contact.dist))
+                break
+    return deepest
+
+
+def plan_disturbance(disturbance, perturbable, seed: int, control_dt: float, n_ticks: int) -> dict[str, Any] | None:
+    """Which body is moved, at which control tick and by how much. A function of the seed only, so every policy
+    run on a start gets the same disturbance."""
+    names = {name: (body_id, adr) for name, body_id, adr in perturbable}
+    options = []
+    for name in sorted(disturbance["latest_s"]):
+        last = min(n_ticks - 1, int(disturbance["latest_s"][name] / control_dt))
+        if name in names and last >= 1:
+            options.append((name, last))
+    if not options:
+        return None
+    rng = np.random.default_rng([seed, 3])
+    name, last = options[int(rng.integers(0, len(options)))]
+    tick = int(rng.integers(1, last + 1))
+    angle = float(rng.uniform(0.0, 2.0 * math.pi))
+    size = float(rng.uniform(0.5, 1.0)) * disturbance["pos_xy_m"]
+    body_id, adr = names[name]
+    return {"body": name, "body_id": body_id, "adr": adr, "tick": tick, "dx": size * math.cos(angle), "dy": size * math.sin(angle)}
+
+
+def apply_disturbance(model, data, plan, initial_xpos, penetration_limit: float) -> dict[str, Any]:
+    """Move the planned body now. It is left alone when it has already moved, or when neither the planned offset
+    nor its opposite leaves it clear of other geometry."""
+    report = {"applied": False, "body": plan["body"], "tick": plan["tick"], "t": round(float(data.time), 4), "dx": 0.0, "dy": 0.0}
+    body_id, adr = plan["body_id"], plan["adr"]
+    if float(np.linalg.norm(data.xpos[body_id] - initial_xpos[body_id])) > UNTOUCHED_M:
+        return {**report, "reason": "the body had already moved"}
+    dof = int(model.jnt_dofadr[int(model.body_jntadr[body_id])])
+    before_q, before_v = data.qpos.copy(), data.qvel.copy()
+    for sign in (1.0, -1.0):
+        data.qpos[:] = before_q
+        data.qvel[:] = before_v
+        data.qpos[adr] += sign * plan["dx"]
+        data.qpos[adr + 1] += sign * plan["dy"]
+        data.qvel[dof:dof + 6] = 0.0
+        mujoco.mj_forward(model, data)
+        if _subtree_penetration(model, data, body_id) <= penetration_limit:
+            return {**report, "applied": True, "dx": round(sign * plan["dx"], 5), "dy": round(sign * plan["dy"], 5)}
+    data.qpos[:] = before_q
+    data.qvel[:] = before_v
+    mujoco.mj_forward(model, data)
+    return {**report, "reason": "no clear place to move it to"}
+
+
 def apply_perturbation(model, data, perturbable, randomization, rng) -> tuple[dict[str, dict[str, float]], float]:
     """Move the selected free bodies and scale sliding friction. Returns (drawn offsets, friction scale)."""
     selected = perturbable
@@ -825,6 +905,10 @@ def run_job(job_dir: Path, *, watchdog: bool = False) -> tuple[dict[str, Any], d
         randomization = parse_randomization(job.get("randomization"))
     except ValueError as exc:
         return _fail("randomization", exc, **head), None
+    try:
+        disturbance = parse_disturbance(job.get("disturbance"))
+    except ValueError as exc:
+        return _fail("contract", exc, **head), None
     expected_ids = job.get("expected_outcome_ids")
     if expected_ids is not None and (not isinstance(expected_ids, list) or any(not isinstance(i, str) for i in expected_ids)):
         return _fail("contract", "expected_outcome_ids must be null or a list of strings", **head), None
@@ -1076,12 +1160,22 @@ def run_job(job_dir: Path, *, watchdog: bool = False) -> tuple[dict[str, Any], d
     max_body_motion = 0.0
     n_sensor = min(int(model.nsensordata), MAX_SENSOR_VALUES)
     robot_view = RobotView(model)
+    control_dt = control_substeps * physics_dt
+    # When each movable body first left its start position (seconds), for whoever plans a disturbance.
+    first_motion_s: dict[str, float | None] = {name: None for name, _, _ in perturbable}
+    disturbance_plan = plan_disturbance(disturbance, perturbable, seed, control_dt, n_ticks) if disturbance is not None else None
+    disturbance_report: dict[str, Any] | None = None
+    if disturbance is not None and disturbance_plan is None:
+        disturbance_report = {"applied": False, "reason": "no body could be moved in the time given"}
 
     if render:
         capture()
     try:
         with redirect_stdout(stdout_buf):
             for k in range(n_ticks):
+                if disturbance_plan is not None and k == disturbance_plan["tick"]:
+                    disturbance_report = apply_disturbance(
+                        model, data, disturbance_plan, initial_xpos, float(init["max_penetration_m"]) + INIT_LIMITS_OVER_REFERENCE[0])
                 observation = np.concatenate(
                     ([k / n_ticks], data.qpos, data.qvel, data.act, data.sensordata[:n_sensor], robot_view.observe(model, data))
                 ).astype(np.float32)
@@ -1172,6 +1266,9 @@ def run_job(job_dir: Path, *, watchdog: bool = False) -> tuple[dict[str, Any], d
                     max_body_motion = max(max_body_motion, float(np.max(np.linalg.norm(data.geom_xpos - initial_gpos, axis=1))))
                 if not model_mutated and model_fingerprint(model) != fingerprint_start:
                     model_mutated = True
+                for name, body_id, _ in perturbable:
+                    if first_motion_s[name] is None and float(np.linalg.norm(data.xpos[body_id] - initial_xpos[body_id])) > UNTOUCHED_M:
+                        first_motion_s[name] = round((k + 1) * control_dt, 4)
                 ticks_done = k + 1
     except EpisodeStopped as exc:
         stop_reason = str(exc)
@@ -1253,6 +1350,7 @@ def run_job(job_dir: Path, *, watchdog: bool = False) -> tuple[dict[str, Any], d
         "max_joint_motion": round(max_joint_motion, 4),
         "max_body_motion": round(max_body_motion, 4),
         "total_contacts": total_contacts,
+        "first_motion_s": first_motion_s,
         "free_body_displacements": {
             bname: round(float(np.linalg.norm(data.xpos[bid] - initial_xpos[bid])), 4) for bname, bid in free_bodies[:16]
         },
@@ -1280,6 +1378,7 @@ def run_job(job_dir: Path, *, watchdog: bool = False) -> tuple[dict[str, Any], d
         "control": control,
         "hooks": hooks,
         "shadow_error": shadow_error,
+        "disturbance": disturbance_report,
         "robot_view": robot_view.report(),
         "telemetry": telemetry,
         "stdout": stdout_buf.getvalue()[:base.MAX_STDOUT_BYTES],

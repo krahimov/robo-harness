@@ -231,9 +231,10 @@ priors for other scenes, not as rules):
   same data) to a large one.
 - On 39 authored scenes (packing, conveyors, handovers, humanoid and quadruped tasks) at +-5 cm, a `start` student was
   kept on 26 and a `current` one on 13 when both were trained. Scenes where the `current` students had passed 0 of 16
-  starts, on training starts too, reached 13 to 16 with a `start` student: their controllers are plans fixed at the
-  start, and a student reading the changing state drifts off them. A `start` student cannot pass a start on which the
-  controller needs to react, and it does not see friction. When every `current` candidate fails early in the episode
+  starts, on training starts too, reached 13 to 16 with a `start` student: on undisturbed starts their controllers' commands
+  are almost a function of the start, and a student reading the changing state drifts off them. A `start` student
+  cannot react: with one object moved mid-episode the kept `start` students passed 113 of 342 starts (teachers 294)
+  and the kept `current` ones 141 of 207 (teachers 172). It does not see friction either. When every `current` candidate fails early in the episode
   on most development starts, train `start` students; when the kinds are close, train both.
 - `train_config.use_qvel` adds joint velocities to the student's input. It is off by default because it hurt on this
   example; consider it only for torque-controlled robots.
@@ -1523,6 +1524,63 @@ def student_config(train_config: VectorTrainConfig, kind: str, observe: str, hz:
     return rate_scaled_config(train_config.model_copy(update=update), hz)
 
 
+# Disturbance check: one object is moved once per held-out episode, after the first observation and no later than
+# this share of the time at which the nominal controller first moved it.
+DISTURBANCE_LEAD = 0.75
+DISTURBANCE_MIN_M = 0.03
+# For a body the nominal controller never moves, when no body moves at all: this share of the episode.
+DISTURBANCE_IDLE_SHARE = 0.25
+
+
+def disturbance_spec(first_motion_s: Any, duration_s: float, randomization: RandomizationSpec) -> dict[str, Any] | None:
+    """The rollout `disturbance` for a scene, from when the nominal controller first moved each movable body.
+
+    A body is moved before the controller reaches it, so the move is something a controller that looks at the scene
+    can still respond to. A body the controller never moves (a target, a bin) is moved before anything else has
+    been moved. The size is the evaluation range's position range, and at least 3 cm.
+    """
+    if not isinstance(first_motion_s, dict) or not first_motion_s:
+        return None
+    times = {str(name): (float(t) if isinstance(t, (int, float)) and t > 0 else None) for name, t in first_motion_s.items()}
+    moving = [t for t in times.values() if t is not None]
+    fallback = min(moving) if moving else DISTURBANCE_IDLE_SHARE * float(duration_s)
+    wanted = set(randomization.bodies) if randomization.bodies is not None else set(times)
+    latest = {name: round(DISTURBANCE_LEAD * (t if t is not None else fallback), 4) for name, t in times.items() if name in wanted}
+    if not latest:
+        return None
+    return {"pos_xy_m": max(float(randomization.pos_xy_m), DISTURBANCE_MIN_M), "latest_s": latest}
+
+
+def disturbance_result(spec: dict[str, Any], teacher: list[dict[str, Any]], student: list[dict[str, Any]], state_input: str) -> dict[str, Any]:
+    """Held-out starts with one object moved mid-episode: the scripted teacher against the kept student.
+
+    Only starts on which the object was moved in both episodes are counted. This is reported next to the verdict
+    and never changes it.
+    """
+    both = [(t, s) for t, s in zip(teacher, student) if t["moved"] and s["moved"]]
+    size = spec["pos_xy_m"]
+    out = {
+        "pos_xy_m": size, "starts": len(teacher), "moved_in_both": len(both),
+        "teacher": {"episodes": len(both), "passes": sum(1 for t, _ in both if t["passed"])},
+        "student": {"episodes": len(both), "passes": sum(1 for _, s in both if s["passed"])},
+        "student_state_input": state_input,
+    }
+    if not both:
+        out["sentence"] = ("Disturbance check: on no held-out start could an object be moved during the episode (it had "
+                           "already moved, or there was no clear place to move it to), so nothing was measured.")
+        return out
+    n, t_pass, s_pass = len(both), out["teacher"]["passes"], out["student"]["passes"]
+    sentence = (f"Disturbance check: with one object moved by {size * 50:.1f} to {size * 100:.1f} cm during the episode, after "
+                f"the first observation and before the robot reached it, the scripted teacher passed {t_pass} of {n} held-out "
+                f"starts and the kept student {s_pass} of {n}.")
+    if t_pass * 2 < n:
+        sentence += " The scripted teacher does not cope with this itself, so there was no reacting behaviour for a student to learn."
+    elif s_pass * 2 < t_pass:
+        sentence += " The teacher reacts to the move and the kept student mostly does not."
+    out["sentence"] = sentence
+    return out
+
+
 # Added to the result when the kept student is a `state_input: "start"` one.
 START_STUDENT_NOTE = ("The kept student reads the state at the first tick and the clock only: it plans its commands from "
                       "where things start and does not react to anything that happens afterwards.")
@@ -2472,6 +2530,24 @@ def _run_loop(
     result["student_state_input"] = best.get("state_input", "current")
     if result["student_state_input"] == "start":
         result["sentence"] += " " + START_STUDENT_NOTE
+
+    # 6. Disturbance check on the held-out starts: reported with the result, never used for a decision.
+    result["disturbance"] = None
+    disturbance = disturbance_spec(((nominal_ctx.get("teacher") or {}).get("telemetry") or {}).get("first_motion_s"),
+                                   float(control.get("duration_s") or 0.0), randomization)
+    if disturbance is not None:
+        def disturbed(mode_spec: dict[str, Any], label: str) -> list[dict[str, Any]]:
+            episodes = run_batch([{**common, **mode_spec, "seed": s["seed"], "randomization": eval_rand, "disturbance": disturbance}
+                                  for s in held_starts], label)
+            rows = []
+            for episode in episodes:
+                require_ok(episode, label[0].lower() + label[1:])
+                require_clean(episode, label[0].lower() + label[1:])
+                rows.append({"passed": _episode_passed(episode), "moved": bool((episode.get("disturbance") or {}).get("applied"))})
+            return rows
+        teacher_rows = disturbed({"mode": "teacher"}, "Disturbance check: scripted teacher on held-out starts")
+        student_rows = disturbed({"mode": "policy", "policy_dir": best["folder"]}, "Disturbance check: kept student on held-out starts")
+        result["disturbance"] = disturbance_result(disturbance, teacher_rows, student_rows, result["student_state_input"])
     if planner_stopped is not None:
         done = planner_stopped["iteration"] - 1
         result["planner_stopped"] = planner_stopped

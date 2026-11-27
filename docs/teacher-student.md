@@ -13,7 +13,7 @@ Teacher → Student trains a student policy from a scripted teacher and measures
 - Code-scene students are **not servable** over `robot-harness-v2` (`servable: false`) and are never activated. `POST /api/teacher-student/policies/{id}/activate` returns 422 for them.
 - The dataset archive stored with each checkpoint has format `robot-harness-vector-v1`. It is this project's own layout, not a LeRobot dataset.
 - Relabelled states (the DAgger-style step) are counted separately and are never called verified demonstrations.
-- **A kept student may be one that does not react.** A run trains two kinds of student and keeps the one that passes more development starts. One kind reads the state at every tick. The other reads the state at the first tick and the clock only: it plans its commands from where things start, and nothing that happens afterwards changes them. The simulator is deterministic, so such a plan can pass every start in a range. It says nothing about coping with a disturbance during the episode, which no start here contains. The result says which kind was kept (see "Students that plan from the start").
+- **A kept student may be one that does not react.** A run trains two kinds of student and keeps the one that passes more development starts. One kind reads the state at every tick. The other reads the state at the first tick and the clock only: it plans its commands from where things start, and nothing that happens afterwards changes them. The simulator is deterministic, so such a plan can pass every start in a range. It cannot cope with a disturbance during the episode, and the disturbance check at the end of every run shows how the kept student does when one object is moved. The result says which kind was kept (see "Students that plan from the start" and "Disturbance check").
 
 ## Requirements on the scene
 
@@ -118,6 +118,7 @@ Two example scenes meet the requirements: **Gantry reach** (`gantry-reach`, no r
    - An episode that was not judged (see "When the shadowing controller raises") is counted against the verdict it would support. With none, this is the plain paired test.
    - `paired_vs_replay.p_value` is the unrounded one-sided p for the side that won more starts, and `p_value_direction` says which side that is (`student_over_replay` or `replay_over_student`). The sentence names the direction and prints `p < 0.000001` instead of rounding a small p to zero. `p_value_two_sided` is stored next to it.
    - Because either one-sided test can give a verdict, a run with no real difference ends `student_better` or `replay_better` up to 10% of the time, not 5%.
+   - **Disturbance check.** After the verdict, the scripted teacher and the kept student are run once more on the held-out starts with one object moved during the episode. `result.disturbance` holds `{pos_xy_m, starts, moved_in_both, teacher: {episodes, passes}, student: {episodes, passes}, student_state_input, sentence}`; it is `null` when the nominal episode gave no time to move anything. It is never used for a decision.
    - A code-scene run needs at least 5 held-out starts (422 otherwise): with 4, a 4–0 sweep is p = 0.0625, so no verdict other than `no_difference` could be reached.
 
 An episode the sandbox could not run (after one retry) is never counted as a pass or a fail. In an evaluation split it fails the run as `runner_error`. Among training episodes it is dropped and counted, and the run fails if more than a quarter of an iteration's attempts are lost.
@@ -501,7 +502,7 @@ This is not comparable start for start with the earlier 17 runs: it covers every
 
 - They failed on their own training starts as well (0 of 6 on most scenes). So this was not a failure to generalise to new starts.
 - The first departure from the teacher's path was usually a gripper or suction command going wrong, right after the arm had fallen a few hundredths of a radian behind. In the Opus pack-box scene the student closed the gripper on time, lagged slightly during a fast lift, and then sent gripper commands between open and closed.
-- On many of these scenes the teacher is a plan fixed at the start. Its commands at each tick are close to a linear function of where things started (unexplained share under 3% of the command range on demonstrations left out of the fit, pack-box scenes), and its gripper steps fall on the same tick in every demonstration.
+- On undisturbed starts the teacher's commands are almost a function of where things started: at each tick they are close to a linear function of the start state (unexplained share under 3% of the command range on demonstrations left out of the fit, pack-box scenes), and its gripper steps fall on the same tick in every demonstration. That does not mean the teacher ignores the scene afterwards: most of these teachers still cope when an object is moved before they reach it (see "Disturbance check").
 - A student that reads the current state has to recover that plan from a state that keeps changing, and it also reads things that do not matter, such as how an already placed item landed. Once the state differs a little from the demonstrations, its commands do.
 
 **The change.** Two additions to the student, both stored in the checkpoint:
@@ -583,14 +584,37 @@ A run trains both kinds on the same demonstrations (the default plan) and keeps 
 - The two built-in examples, two runs each: 16 of 16 held-out in all four, `student_better`, current-state student kept (both kinds tied on development starts).
 - 15 runs stopped after one iteration, 10 after two and 14 used all three. A run now trains two students in iteration 1 and four in a later one, where it trained one and three before.
 
-**What a start-state student is not.** It does not react. Its commands depend on the first observation and the clock, so a push, a slip or a late object after the first tick changes nothing it does. It passes here because the simulator is deterministic and every start differs only in where things begin. Friction is not in the observation, so a friction range is something it cannot see at all. A run whose kept student is of this kind shows a plan that adapts to the start, not a controller that copes with disturbances; no run here tests the second.
+**What a start-state student is not.** It does not react, and that was then measured: with one object moved during the episode, start-state students passed 113 of 342 held-out starts where their teachers passed 294 (see "Disturbance check"). It does not react by construction. Its commands depend on the first observation and the clock, so a push, a slip or a late object after the first tick changes nothing it does. It passes here because the simulator is deterministic and every start differs only in where things begin. Friction is not in the observation, so a friction range is something it cannot see at all. A run whose kept student is of this kind shows a plan that adapts to the start, not a controller that copes with disturbances.
+
+### Disturbance check
+
+Every run now ends with a second pass over its held-out starts in which the harness moves one object once during the episode. It is reported next to the verdict (`result.disturbance`) and never changes it.
+
+- **What is moved.** One movable body, chosen by the start's seed, by between half of the evaluation position range and all of it (at least 1.5 to 3 cm), in a random horizontal direction.
+- **When.** At a control tick after the first observation and no later than three quarters of the time at which the controller first moved that body in the nominal episode. A body the controller never moves (a target, a bin) is moved before anything else has been moved. So the move always comes before the robot reaches the object, and a controller that looks at the scene can still respond.
+- **Same for everyone.** The body, the tick and the offset depend on the seed only, so the scripted teacher and the student get the same move on a start. A body that has already moved, or that has no clear place to go, is left alone, and only starts where it was moved in both episodes are counted.
+- **Not a scene write.** The move is made by the harness between control ticks, like the start offsets; the actuator-only guard still applies to the scene's own code.
+
+**Measured** on the kept students of the 39 confirmation runs above (their own held-out starts, 16 each):
+
+| Kept student | Scenes measured | Undisturbed: teacher / student | Object moved: teacher / student |
+|---|---|---|---|
+| Start state | 23 | 353 / 285 of 368 | 294 / 113 of 342 |
+| Current state | 13 | 208 / 192 of 208 | 172 / 141 of 207 |
+
+- **Most teachers react.** With the object moved they still passed 86% and 83% of the starts. Two teachers did not cope (0 and 1 of 16).
+- **Start-state students mostly do not survive it**: 33% of the disturbed starts, against 77% of the undisturbed ones. On 13 of the 23 scenes they passed a quarter of the disturbed starts or fewer. On 6 scenes they still passed three quarters or more; there the moved body was not one the task depended on, or the task tolerates the offset.
+- **Current-state students keep most of it**: 68% of the disturbed starts, against 92% undisturbed, although no demonstration contained a disturbance. Scene by scene it ran from 1 of 16 to 16 of 16.
+- **The two built-in examples** (current-state student kept, four runs): gantry 16 of 16 in both, pick-and-place 11 and 9 of 16, teachers 16 of 16.
+- **Three scenes could not be measured**: their objects ride a conveyor or are moved from the first instant, so there is no time before the controller reaches them.
+- So the two kinds trade against each other. On these scenes the start-state student is the one that passes undisturbed starts, and the current-state student is the one that reacts. No student here does both on the scenes where the first kind was needed; training a current-state student on demonstrations that contain such moves has not been tried.
 
 ## Limits
 
 - **Wide ranges stay below the teacher.** On the pick-and-place example at ±25 cm, and at ±20 cm with yaw and friction, the kept students passed 82 and 81 of 96 held-out starts against 90 and 92 for the teacher, after the control-rate change (about 73% before it). The rate check uses 18 test starts, so it can still miss a small hard region, and it stops at 100 Hz.
 - **The Claude planner has not been shown to beat the default plan** on any range measured. Its runs took 1.5 to 3 times as long; the time follows the number of students its plan trains, not the LLM calls (about 30 seconds in one measured run).
 - **The built-in G1 and Go2 templates are not good sources yet.** In one run the G1 template ended `no_difference` (student 13/16, replay 9/16, teacher 16/16), and the Go2 template is blocked at ±5 cm with `invalid_starts`.
-- **A kept start-state student does not react to anything after the first tick** (see "Students that plan from the start"). No run tests a disturbance during the episode.
+- **A kept start-state student does not react to anything after the first tick.** With one object moved mid-episode, kept start-state students passed 113 of 342 held-out starts against 294 for their teachers; kept current-state students passed 141 of 207 against 172 (see "Disturbance check"). The check moves one object once, before the robot reaches it. It does not push the robot, move an object in the gripper, or change friction.
 - **Three authored scenes are still not learned** (0 to 2 of 16 held-out with either kind of student), and the student stayed 4 or more starts below its teacher on 5 more of the 39.
 - **Authored scenes do not all work.** With both kinds of student the kept one passed 514 of 624 held-out starts over 39 scenes and beat replay on 28. In the re-run before that 39 of 45 reached an eligible state (19 of them after one or two rebuilds); the student beat replay on 19 of the 39 and passed at least 13 of 16 held-out starts on 20, but passed 7 or fewer on 16. In the first pass 34 of 41 reached an eligible state (13 of them only after one to three rebuilds), and the student beat replay on 11 of 17 completed runs. On three it passed 0 to 2 of 16 while the teacher passed 16, and on one it passed 0 of 16 while replay passed 14.
 - **A rebuild can change the task checks.** The `checks_changed` warning compares `measure_outcome`, its constants and its helpers with the direct parent only. It does not see a change in what the controller records for the checks.

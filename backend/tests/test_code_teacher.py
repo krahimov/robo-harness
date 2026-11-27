@@ -2581,3 +2581,81 @@ def test_student_config_sets_the_kind_the_table_and_the_seed():
     assert (start.state_input, start.command_table, start.seed, start.chunk_size, start.execute_steps) == ("start", True, 7, 16, 8)
     # A plan may ask for the table on a current-state student too.
     assert code_teacher.student_config(VectorTrainConfig(command_table=True), "current", "state", 50.0).command_table is True
+
+
+# ---------------------------------------------------------------------------
+# Disturbance check
+# ---------------------------------------------------------------------------
+
+def test_disturbance_spec_moves_each_body_before_the_controller_reaches_it():
+    spec = code_teacher.disturbance_spec({"cube": 2.0, "lid": 6.0, "bin": None}, 10.0, RandomizationSpec(pos_xy_m=0.05))
+    # A body the controller never moves is moved before anything else has been.
+    assert spec == {"pos_xy_m": 0.05, "latest_s": {"cube": 1.5, "lid": 4.5, "bin": 1.5}}
+    # Only the bodies the evaluation range moves, and never a move smaller than 3 cm.
+    only = code_teacher.disturbance_spec({"cube": 2.0, "lid": 6.0}, 10.0, RandomizationSpec(pos_xy_m=0.01, bodies=["lid"]))
+    assert only == {"pos_xy_m": 0.03, "latest_s": {"lid": 4.5}}
+    # Nothing ever moves (a reach): the first quarter of the episode.
+    assert code_teacher.disturbance_spec({"puck": None}, 8.0, RandomizationSpec())["latest_s"] == {"puck": 1.5}
+    for nothing in (None, {}, "x"):
+        assert code_teacher.disturbance_spec(nothing, 8.0, RandomizationSpec()) is None
+    assert code_teacher.disturbance_spec({"cube": 2.0}, 8.0, RandomizationSpec(bodies=["other"])) is None
+
+
+def test_disturbance_result_counts_only_starts_moved_in_both_episodes():
+    spec = {"pos_xy_m": 0.05, "latest_s": {"cube": 1.0}}
+    def rows(flags):
+        return [{"passed": p, "moved": m} for p, m in flags]
+    teacher = rows([(True, True), (True, True), (True, True), (True, False), (False, True)])
+    student = rows([(True, True), (False, True), (False, False), (True, True), (False, True)])
+    out = code_teacher.disturbance_result(spec, teacher, student, "start")
+    assert (out["starts"], out["moved_in_both"], out["teacher"], out["student"]) == (
+        5, 3, {"episodes": 3, "passes": 2}, {"episodes": 3, "passes": 1})
+    assert "2.5 to 5.0 cm" in out["sentence"] and "teacher passed 2 of 3" in out["sentence"] and "kept student 1 of 3" in out["sentence"]
+    assert out["student_state_input"] == "start"
+    # The teacher copes and the student mostly does not; or the teacher does not cope either; or nothing could be moved.
+    reacts = code_teacher.disturbance_result(spec, rows([(True, True)] * 4), rows([(False, True)] * 3 + [(True, True)]), "start")
+    assert reacts["sentence"].endswith("The teacher reacts to the move and the kept student mostly does not.")
+    neither = code_teacher.disturbance_result(spec, rows([(False, True)] * 4), rows([(False, True)] * 4), "current")
+    assert neither["sentence"].endswith("so there was no reacting behaviour for a student to learn.")
+    none = code_teacher.disturbance_result(spec, rows([(True, False)] * 2), rows([(True, True)] * 2), "current")
+    assert none["moved_in_both"] == 0 and "nothing was measured" in none["sentence"]
+
+
+def test_fake_disturbance_check_runs_on_held_out_starts_and_does_not_change_the_verdict(data_dir):
+    scene = save_scene()
+    plain = run_loop(queue_run(scene["id"], dev=4, holdout=8), FakeGantry(),
+                     planner=make_planner(num_demos=8, dagger_rollouts=0, train_config={"epochs": 20}))
+    # Without the nominal controller's first-motion times there is nothing to plan a disturbance from.
+    assert plain["status"] == "completed" and plain["result"]["disturbance"] is None
+
+    fake, disturbed = FakeGantry(), []
+
+    def rollout(code, specs, **kwargs):
+        episodes = fake(code, specs, **kwargs)
+        for spec, episode in zip(specs, episodes):
+            episode["telemetry"] = {**(episode.get("telemetry") or {}), "first_motion_s": {"puck": None}}
+            if spec.get("disturbance"):
+                disturbed.append(spec)
+                episode["disturbance"] = {"applied": int(spec["seed"]) % 3 != 0, "body": "puck"}
+                if spec["mode"] == "policy":
+                    episode.update(passed=False, failed_checks=["tip_over_target"])
+        return episodes
+
+    result = run_loop(queue_run(scene["id"], dev=4, holdout=8), rollout,
+                      planner=make_planner(num_demos=8, dagger_rollouts=0, train_config={"epochs": 20}))
+    assert result["status"] == "completed", result
+    held = result["holdout_seeds"]
+    moved = sum(1 for seed in held if seed % 3 != 0)
+    report = result["result"]["disturbance"]
+    assert (report["starts"], report["moved_in_both"]) == (8, moved) and 0 < moved < 8
+    assert report["teacher"] == {"episodes": moved, "passes": moved} and report["student"] == {"episodes": moved, "passes": 0}
+    assert report["sentence"].endswith("The teacher reacts to the move and the kept student mostly does not.")
+    # Reported next to the verdict: the verdict and its sentence are those of the undisturbed held-out starts.
+    assert result["result"]["verdict"] == plain["result"]["verdict"] == "student_better"
+    assert "Disturbance" not in result["result"]["sentence"] and result["message"] == result["result"]["sentence"]
+    # One teacher and one student episode per held-out start, on no other start, with one spec for all of them.
+    assert sorted((spec["mode"], spec["seed"]) for spec in disturbed) == sorted([("teacher", s) for s in held] + [("policy", s) for s in held])
+    duration = result["preflight"]["control"]["duration_s"]
+    assert all(spec["disturbance"] == {"pos_xy_m": 0.08, "latest_s": {"puck": round(0.75 * 0.25 * duration, 4)}} for spec in disturbed)
+    kept = storage.get("student_policy", result["best_policy_id"])["checkpoint_dir"]
+    assert {str(spec["policy_dir"]).rsplit("/", 1)[-1] for spec in disturbed if spec["mode"] == "policy"} == {kept}

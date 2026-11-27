@@ -820,6 +820,75 @@ def test_pick_place_teacher_copes_with_moved_cube_and_replay_mostly_does_not(pic
 
 
 # ---------------------------------------------------------------------------
+# Disturbance: one body moved once during the episode
+# ---------------------------------------------------------------------------
+
+def test_gantry_disturbance_is_the_same_for_every_policy_and_only_a_reacting_controller_copes(gantry, gantry_sweep):
+    nominal = gantry["teacher"]
+    # The puck is a target the gantry never moves, so its first motion is never recorded.
+    assert nominal["telemetry"]["first_motion_s"] == {"puck": None} and nominal["disturbance"] is None
+    disturbance = {"pos_xy_m": 0.08, "latest_s": {"puck": 0.5}}
+    common = {**references(nominal), "randomization": {"pos_xy_m": 0.08}, "disturbance": disturbance}
+    own = [e["actions"] for e in gantry_sweep["teacher"]]
+    episodes = run_episodes(
+        GANTRY_REACH_CODE,
+        [{"mode": "teacher", "seed": s, **common} for s in SEEDS]
+        + [{"mode": "replay", "seed": s, "actions": a, **common} for s, a in zip(SEEDS, own)]
+        + [{"mode": "teacher", "seed": s, **common} for s in SEEDS[:2]],
+    )
+    assert all(e["ok"] for e in episodes), [e["error"] for e in episodes if not e["ok"]]
+    teacher, replay, again = episodes[:8], episodes[8:16], episodes[16:]
+    for t, r in zip(teacher, replay):
+        report = t["disturbance"]
+        assert report["applied"] and report["body"] == "puck" and report["tick"] >= 1 and report["t"] <= 0.5
+        assert 0.04 - 1e-6 <= float(np.hypot(report["dx"], report["dy"])) <= 0.08 + 1e-6
+        assert r["disturbance"] == report                      # the same move whatever drives the robot
+        assert t["init"]["state_sha256"] == r["init"]["state_sha256"]
+    assert len({(e["disturbance"]["tick"], e["disturbance"]["dx"]) for e in teacher}) == 8
+    assert [e["disturbance"] for e in again] == [e["disturbance"] for e in teacher[:2]]
+    assert all(np.array_equal(a["obs"], b["obs"]) for a, b in zip(again, teacher[:2]))
+    # The controller reads the puck every tick; its own commands from the undisturbed episode go to the old place.
+    assert sum(e["passed"] for e in teacher) >= 7
+    assert sum(e["passed"] for e in replay) <= 2
+    assert all(not e["assist"]["detected"] for e in episodes)   # the harness's move is not a scene write
+
+
+def test_disturbance_that_cannot_be_planned_or_is_malformed(gantry):
+    common = references(gantry["teacher"])
+    unknown, too_early = run_episodes(GANTRY_REACH_CODE, [
+        {"mode": "teacher", "seed": 5, **common, "disturbance": {"pos_xy_m": 0.05, "latest_s": {"no_such_body": 1.0}}},
+        {"mode": "teacher", "seed": 5, **common, "disturbance": {"pos_xy_m": 0.05, "latest_s": {"puck": 0.0}}},
+    ])
+    for episode in (unknown, too_early):
+        assert episode["ok"] and episode["passed"]
+        assert episode["disturbance"] == {"applied": False, "reason": "no body could be moved in the time given"}
+    for bad in ({"pos_xy_m": 0.0, "latest_s": {"puck": 1.0}}, {"pos_xy_m": 0.05}, {"pos_xy_m": 0.05, "latest_s": {"puck": -1}},
+                {"pos_xy_m": 0.05, "latest_s": {"puck": 1.0}, "force": 3}, [0.05]):
+        failed = run_episode(GANTRY_REACH_CODE, mode="teacher", disturbance=bad)
+        assert not failed["ok"] and failed["stage"] == "contract" and "disturbance" in failed["error"], failed
+
+
+@needs_franka
+def test_pick_place_disturbance_leaves_a_cube_alone_once_it_has_moved(pick):
+    first = pick["teacher_50"]["telemetry"]["first_motion_s"]["cube"]
+    assert 1.0 < first < 3.0, first
+    common = {**references(pick["teacher"]), "randomization": {"pos_xy_m": 0.05}, "control_hz": 50,
+              "disturbance": {"pos_xy_m": 0.05, "latest_s": {"cube": 6.0}}}
+    episodes = run_episodes(FRANKA_PICK_PLACE_CODE, [{"mode": "teacher", "seed": s, **common} for s in SEEDS], embodiment=FRANKA)
+    assert all(e["ok"] for e in episodes), [e["error"] for e in episodes if not e["ok"]]
+    reports = [e["disturbance"] for e in episodes]
+    moved, left = [r for r in reports if r["applied"]], [r for r in reports if not r["applied"]]
+    assert moved and left, reports
+    assert all(r["t"] < first + 0.5 for r in moved)
+    assert all(r["reason"] == "the body had already moved" and r["t"] > first - 0.5 and (r["dx"], r["dy"]) == (0.0, 0.0) for r in left)
+    # An episode in which the cube was left alone is the undisturbed episode.
+    plain = run_episodes(FRANKA_PICK_PLACE_CODE, [{"mode": "teacher", "seed": s, **{k: v for k, v in common.items() if k != "disturbance"}}
+                                                  for s, r in zip(SEEDS, reports) if not r["applied"]], embodiment=FRANKA)
+    untouched = [e for e, r in zip(episodes, reports) if not r["applied"]]
+    assert all(np.array_equal(a["obs"], b["obs"]) for a, b in zip(untouched, plain))
+
+
+# ---------------------------------------------------------------------------
 # Built-in templates
 # ---------------------------------------------------------------------------
 

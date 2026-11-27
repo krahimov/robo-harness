@@ -21,6 +21,7 @@ Episode dict returned for every episode:
 | `actions` | `np.ndarray (T, nu)` float32, as applied |
 | `teacher_actions` | `np.ndarray (T, nu)` or None; NaN rows after a shadow error |
 | `shadow_error` | str or None |
+| `disturbance` | None, or `{applied, body, tick, t, dx, dy, reason?}` when the job asked for a disturbance |
 | `telemetry` | As preview, plus `frames` and `mesh_library` when `render` |
 
 - `assist.channels` values: `qpos | qvel | act | time | mocap | eq_active | applied_force`.
@@ -93,6 +94,7 @@ _POLL_SECONDS = 0.02
 _SPEC_DEFAULTS: dict[str, Any] = {
     "seed": 0,
     "randomization": None,
+    "disturbance": None,
     "control_hz": None,
     "actions": None,
     "policy_dir": None,
@@ -191,7 +193,7 @@ def _complete(payload: dict) -> dict:
         "ok": False, "stage": None, "error": None, "mode": None, "seed": None, "passed": False,
         "builtin_outcomes": [], "custom_outcomes": [], "failed_checks": [], "fail_reasons": [],
         "duplicate_check_ids": [], "init": None, "assist": None, "control": None, "hooks": None,
-        "obs": None, "actions": None, "teacher_actions": None, "shadow_error": None, "telemetry": None,
+        "obs": None, "actions": None, "teacher_actions": None, "shadow_error": None, "disturbance": None, "telemetry": None,
     }
     episode.update(payload)
     episode["ok"] = bool(episode["ok"])
@@ -265,6 +267,7 @@ def _run_one(code: str, embodiment: str, spec: dict, cancelled: Callable[[], boo
                 "mode": mode,
                 "seed": seed,
                 "randomization": spec["randomization"],
+                "disturbance": spec["disturbance"],
                 "control_hz": spec["control_hz"],
                 "strict": bool(spec["strict"]),
                 "shadow_teacher": bool(spec["shadow_teacher"]),
@@ -353,6 +356,7 @@ def run_episode(
     mode: str,
     seed: int = 0,
     randomization: dict | None = None,
+    disturbance: dict | None = None,
     control_hz: float | None = None,
     actions: np.ndarray | None = None,
     policy_dir: Path | None = None,
@@ -375,6 +379,12 @@ def run_episode(
       episode.
     - `randomization`: `None`, or `{pos_xy_m: 0-0.30, yaw_rad: 0-pi,
       friction_scale: [lo, hi] within [0.25, 2.0], bodies: None | [names]}`.
+    - `disturbance`: `None`, or `{pos_xy_m, latest_s: {body: seconds}}`. One
+      of the named bodies is moved once during the episode, by between half
+      of `pos_xy_m` and all of it, at a control tick after the first and no
+      later than its `latest_s`. Which body, when and where depend on the
+      seed only. It is left alone when it has already moved or has no clear
+      place to go; the episode's `disturbance` says what happened.
     - `control_hz`: `None` uses the scene's `FREQUENCY`.
     - `actions`: replay only. `T` must equal the episode's tick count at
       `control_hz`, so commands logged at one rate cannot be replayed at another.
@@ -395,7 +405,7 @@ def run_episode(
     replay without `actions`, policy without `policy_dir`).
     """
     spec = _normalize_spec({
-        "mode": mode, "seed": seed, "randomization": randomization, "control_hz": control_hz,
+        "mode": mode, "seed": seed, "randomization": randomization, "disturbance": disturbance, "control_hz": control_hz,
         "actions": actions, "policy_dir": policy_dir, "strict": strict, "shadow_teacher": shadow_teacher,
         "init_reference": init_reference, "expected_outcome_ids": expected_outcome_ids,
         "expected_layout_sha256": expected_layout_sha256, "render": render, "timeout_s": timeout_s,
