@@ -106,7 +106,7 @@ def run(id, event):
     attempts, history = [], []
     try:
         check_cancel(event)
-        db.update('experiment', id, status='running', phase='preparing', message='Preparing initial cameras and sampled context')
+        db.update('experiment', id, status='running', started_at=db.now(), phase='preparing', message='Preparing initial cameras and sampled context')
         scene = Scene(**experiment['scene'])
         sim = make_simulator(scene)
         initial = {'scene': scene.model_dump(), 'xml': sim.source, 'frames': [sim.snapshot()]}

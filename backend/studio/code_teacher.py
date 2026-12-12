@@ -1947,7 +1947,7 @@ def _run_loop(
             raise _Cancelled()
 
     check()
-    update(status="running", message="Checking that the scene can be a teacher (preflight)...")
+    update(status="running", started_at=db.now(), message="Checking that the scene can be a teacher (preflight)...")
 
     # 1. Snapshot and preflight.
     source = dict(run.get("source") or {})

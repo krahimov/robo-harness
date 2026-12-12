@@ -15,7 +15,7 @@ from studio.adapters.simulation import Simulator, make_simulator, default_waypoi
 from studio.adapters.world import make_world
 from studio.adapters.models import ReplayModel, HTTPModel, build_model, adapter_statuses
 from studio.judges import DEFAULT_RUBRIC, evaluate, rendered_frames, judge_connection, judge_connections
-from studio import authoring_api, comparisons, judge_lab_api, task_api, assets, blender_adapter, blender_render, scene_packages, robot_visuals, audit, dataset_export, teacher_student, real_ingest
+from studio import authoring_api, comparisons, judge_lab_api, task_api, assets, blender_adapter, blender_render, scene_packages, robot_visuals, audit, dataset_export, teacher_student, real_ingest, model_layout, run_history
 from studio.schemas import task_for_scene
 from studio import calibration_sets
 
@@ -25,6 +25,7 @@ LOOPBACK_ORIGIN = re.compile(r"http://(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}")
 executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="episode")
 cancelled: dict[str, threading.Event] = {}
 queue_lock = threading.RLock()
+MAX_PENDING_EXPERIMENTS = 8
 
 
 def motion_profile(artifact):
@@ -82,6 +83,8 @@ app.include_router(dataset_export.router)
 app.include_router(teacher_student.router)
 app.include_router(blender_render.router)
 app.include_router(real_ingest.router)
+app.include_router(model_layout.router)
+app.include_router(run_history.router)
 
 
 @app.middleware("http")
@@ -225,7 +228,7 @@ def run_experiment(id, event):
             cancelled.pop(id, None)
         return
     experiment = db.get("experiment", id)
-    db.update("experiment", id, status="running")
+    db.update("experiment", id, status="running", started_at=db.now())
     demos = [{**d, "artifact": db.read_artifact(d["artifact_id"])} for d in experiment["context"]]
     stress_cases = experiment.get("stress_cases") or []
     try:
@@ -280,7 +283,7 @@ def run_experiment(id, event):
         db.update("experiment", id, status="cancelled" if event.is_set() else "completed", finished_at=db.now())
     except Exception as exc:
         logger.error("Experiment failed (%s)", type(exc).__name__)
-        db.update("experiment", id, status="failed", error=f"{type(exc).__name__}: execution failed. Verify the selected model endpoint and adapter protocol.")
+        db.update("experiment", id, status="failed", finished_at=db.now(), error=f"{type(exc).__name__}: execution failed. Verify the selected model endpoint and adapter protocol.")
     finally:
         cancelled.pop(id, None)
 
@@ -341,7 +344,7 @@ def schedule_experiment(experiment):
 @app.post("/api/experiments", status_code=202)
 def create_experiment(spec: ExperimentCreate):
     with queue_lock:
-        if len(cancelled) >= 8:
+        if len(cancelled) >= MAX_PENDING_EXPERIMENTS:
             raise HTTPException(429, "Eight experiments are already queued. Wait for a run to finish.")
         return enqueue_experiment(prepare_experiment(spec))
 

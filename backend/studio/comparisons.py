@@ -108,7 +108,7 @@ def create_comparison(spec: ComparisonCreate):
     if any(d["scene"]["seed"] in seeds for d in contexts.values()):
         raise HTTPException(422, "Evaluation seeds overlap a selected demonstration. Choose a new starting seed.")
     with main.queue_lock:
-        if len(main.cancelled) + len(spec.conditions) > 8:
+        if len(main.cancelled) + len(spec.conditions) > main.MAX_PENDING_EXPERIMENTS:
             raise HTTPException(429, "This comparison would exceed the eight queued experiment limit.")
         # Validate all conditions before saving or scheduling any of them.
         prepared = []

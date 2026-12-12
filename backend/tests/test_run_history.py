@@ -1,0 +1,115 @@
+"""Run history, the trail behind each number, and the job lanes."""
+import hashlib
+import json
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from studio import author_providers, provenance, storage
+from studio.comparisons import interval
+from studio.provenance import without_host_paths
+from studio.run_history import _lane
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, "ROOT", tmp_path)
+    monkeypatch.setattr(author_providers, "codex_status", lambda: {"id": "codex", "configured": False, "name": "Codex", "message": "Test fixture"})
+    from studio.main import app
+    with TestClient(app) as client:
+        yield client
+
+
+def replay(client):
+    bootstrap = client.get("/api/bootstrap").json()
+    demo, judge = bootstrap["demos"][0], bootstrap["judges"][0]
+    run = client.post("/api/experiments", json={"name": "Replay", "adapter": "replay", "demo_ids": [demo["id"]], "judge_id": judge["id"],
+        "scene": demo["scene"], "episodes": 1})
+    assert run.status_code == 202, run.text
+    until = time.monotonic() + 20
+    while time.monotonic() < until:
+        detail = client.get(f"/api/experiments/{run.json()['id']}").json()
+        if detail["status"] not in {"queued", "running"}:
+            assert detail["status"] == "completed", detail
+            return detail
+        time.sleep(.02)
+    pytest.fail("Experiment did not complete")
+
+
+def test_runs_name_their_revision_and_keep_the_first_verdict(client):
+    run = replay(client)
+    assert run["runtime"] == provenance.runtime_stamp()
+    assert run["created_at"] <= run["started_at"] <= run["finished_at"]
+    episode = run["results"][0]
+    before = client.get("/api/runs").json()
+    row = next(r for r in before if r["id"] == run["id"])
+    first = row["cells"][0]["status"]
+    # A later verdict is stored next to the first one and must not change what the run reports.
+    changed = storage.save("evaluation", {"episode_id": episode["id"], "status": "fail" if first == "pass" else "pass", "outcomes": []})
+    storage.update("episode", episode["id"], evaluation_id=changed["id"])
+    again = next(r for r in client.get("/api/runs").json() if r["id"] == run["id"])
+    assert again["cells"] == row["cells"] and again["passes"] == row["passes"]
+    assert row["ci95"] == interval(row["passes"], row["resolved"])
+
+
+def test_trace_points_at_real_files_and_hashes(client, tmp_path):
+    run = replay(client)
+    trace = client.get(f"/api/runs/experiment/{run['id']}").json()
+    assert trace["files"], trace
+    for file in trace["files"]:
+        assert not file["path"].startswith("/") and file["exists"]
+        data = (tmp_path / file["path"]).read_bytes()
+        assert file["bytes"] == len(data) and file["sha256"] == hashlib.sha256(data).hexdigest()
+    kinds = {record["kind"] for record in trace["records"]}
+    assert {"experiment", "judge", "demo", "episode", "evaluation"} <= kinds
+    passed = next(n for n in trace["numbers"] if n["label"] == "Passed")
+    assert passed["value"] == sum(i["value"] == "pass" for i in passed["inputs"])
+    assert str(tmp_path) not in json.dumps(trace)
+
+
+def test_failed_and_interrupted_work_is_listed_without_host_paths(client):
+    storage.save("scene", {"name": "Broken", "status": "failed", "error": "No file at /Users/someone/models/arm.xml, stopped", "source": "claude"})
+    storage.save("scene", {"name": "Idea", "status": "draft", "source": "claude"})
+    storage.save("teacher_student_run", {"name": "Old failure", "status": "failed", "error": "stopped", "iterations": []})
+    rows = {r["name"]: r for r in client.get("/api/runs").json()}
+    assert rows["Broken"]["status"] == "failed" and rows["Broken"]["error"] == "No file at <path>, stopped"
+    assert rows["Old failure"]["passes"] is None and rows["Old failure"]["ci95"] is None
+    assert "Idea" not in rows
+
+
+def test_teacher_student_counts_are_recounted_from_the_seeds(client):
+    split = {"episodes": 3, "passes": 2, "ci95": interval(2, 3), "per_seed": [{"seed": 5, "passed": True}, {"seed": 6, "passed": False}, {"seed": 7, "passed": True}]}
+    run = storage.save("teacher_student_run", {"name": "Run", "status": "completed", "best_policy_id": "p1", "holdout_episodes": 3,
+        "baselines": {"replay": {"holdout": {**split, "passes": 1}}}, "iterations": [{"iteration": 1, "policy_id": "p1", "holdout": split}]})
+    trace = client.get(f"/api/runs/teacher-student/{run['id']}").json()
+    assert [c["status"] for c in trace["run"]["cells"]] == ["pass", "fail", "pass"]
+    numbers = {n["label"]: n for n in trace["numbers"]}
+    assert numbers["Iteration 1, held-out passes"]["matches"] is True
+    assert numbers["Open-loop replay, held-out passes"]["matches"] is False
+
+
+def test_unknown_runs_are_404(client):
+    assert client.get("/api/runs/experiment/" + "0" * 32).status_code == 404
+    assert client.get("/api/runs/secrets/" + "0" * 32).status_code == 404
+
+
+def test_system_reports_lanes_and_no_identity(client, tmp_path):
+    body = client.get("/api/system").json()
+    lanes = {lane["id"]: lane for lane in body["lanes"]}
+    assert lanes["experiments"]["limit"] == 8 and lanes["teacher-student"]["limit"] == 4
+    assert all(lane["accepting"] and not lane["running"] for lane in body["lanes"])
+    assert str(tmp_path) not in json.dumps(body)
+
+
+def test_a_waiting_job_says_what_it_waits_for():
+    jobs = [{"name": "A", "status": "running", "created_at": "1"}, {"name": "C", "status": "queued", "created_at": "3"}, {"name": "B", "status": "queued", "created_at": "2"}]
+    lane = _lane("x", "X", 1, 3, jobs, "full")
+    assert [(j["name"], j["position"]) for j in lane["waiting"]] == [("B", 1), ("C", 2)]
+    assert "“A”" in lane["waiting"][0]["reason"] and "“B”" in lane["waiting"][1]["reason"]
+    assert lane["accepting"] is False
+
+
+@pytest.mark.parametrize("text", ["see https://example.com/tmp/file", "12/usr ratio", "pass/fail"])
+def test_ordinary_text_is_left_alone(text):
+    assert without_host_paths(text) == text

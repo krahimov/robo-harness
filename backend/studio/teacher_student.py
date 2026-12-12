@@ -1040,7 +1040,7 @@ def _run_fixture_loop(
         teacher_model = DEFAULT_PLAN_MODEL if default_plan else CLAUDE_MODEL
         teacher_effort = "none" if default_plan else CLAUDE_EFFORT
 
-        db.update("teacher_student_run", run_id, status="running", message="Evaluating Stage 0 baselines (1-demo Replay & 1-demo Student)...")
+        db.update("teacher_student_run", run_id, status="running", started_at=db.now(), message="Evaluating Stage 0 baselines (1-demo Replay & 1-demo Student)...")
 
         # Stage 0: Single nominal seed demonstration + Baseline evaluations.
         seed0_scene = scene.model_copy(update={
