@@ -1,3 +1,4 @@
+import {PageActions, Switch, Badge, Card, Source as RecordLink, Empty} from './Studio';
 import {useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {Check,Copy,Download,FlaskConical,Loader2,Play,Plus,RefreshCw,Sparkles,Square} from 'lucide-react';
 import {api,ApiError,type Scene,type CodeSceneOption,type TsAssist,type TsIteration,type TsNotice,type TsPolicy,type TsPreflight,type TsRandomization,type TsRealized,type TsRun,type TsSplit,type TsStatus} from './types';
@@ -146,6 +147,7 @@ function SplitCard({eyebrow,title,holdout,dev,stress,note,best}:{eyebrow:string;
     <span className="eyebrow">{eyebrow}</span><h3>{title}</h3>
     {holdout?<>
       <strong className="ts-count">{holdout.passes}/{holdout.episodes}<small>held-out starts</small></strong>
+      <div className="comparison-bar"><span style={{width:pct(holdout.pass_rate)}}/></div>
       <p>{pct(holdout.pass_rate)} · 95% interval {interval(holdout)}</p>
     </>:<p>Not measured yet.</p>}
     {dev&&<p>Development starts: {dev.passes}/{dev.episodes}</p>}
@@ -167,11 +169,11 @@ function PairedStarts({rows}:{rows:{label:string;split?:TsSplit|null}[]}){
       const unjudged=new Set(r.split!.per_seed!.filter(s=>s.not_judged).map(s=>s.seed));
       return <div className="ts-paired-row" key={r.label} role="img" aria-label={`${r.label}: passed ${r.split!.passes} of ${r.split!.episodes} held-out starts`}>
         <span>{r.label}</span>
-        <div className="ts-paired-cells">{seeds.map(seed=><i key={seed} className={bySeed.get(seed)?'pass':undefined} style={unjudged.has(seed)?{borderStyle:'dashed',borderColor:'#8a9a7b',background:'transparent'}:undefined} title={`start seed ${seed}: ${unjudged.has(seed)?'not judged (the scripted controller raised an error)':bySeed.get(seed)?'passed':'failed'}`}/>)}</div>
+        <div className="ts-paired-cells">{seeds.map(seed=><i key={seed} className={bySeed.get(seed)?'pass':undefined} style={unjudged.has(seed)?{borderStyle:'dashed',borderColor:'var(--warning)',background:'transparent'}:undefined} title={`start seed ${seed}: ${unjudged.has(seed)?'not judged (the scripted controller raised an error)':bySeed.get(seed)?'passed':'failed'}`}/>)}</div>
         <span>{r.split!.passes}/{r.split!.episodes}</span>
       </div>;
     })}
-    <p className="ts-paired-legend">Filled = passed every check. Empty = failed.{usable.some(r=>r.split!.per_seed!.some(s=>s.not_judged))&&' Dashed = not judged: the scripted controller raised an error while that policy was driving.'}</p>
+    <p className="ts-paired-legend">Green = passed every check. Outlined = failed.{usable.some(r=>r.split!.per_seed!.some(s=>s.not_judged))&&' Dashed = not judged: the scripted controller raised an error while that policy was driving.'}</p>
   </div>;
 }
 
@@ -214,7 +216,7 @@ function RunPanel({run,policies,busy,cancelRequested,onCancel,onActivate}:{run:T
   return <section className="comparison-results">
     <div className="section-header">
       <div className="section-title"><FlaskConical size={18}/><h2>{run.name}</h2><span className={'badge '+run.status}>{run.status}</span></div>
-      <div className="comparison-actions">{active&&<button className="button small" disabled={cancelRequested} onClick={onCancel}><Square size={12}/>{cancelRequested?'Cancel requested…':'Cancel'}</button>}</div>
+      <div className="comparison-actions"><RecordLink href="teacher-student/runs" id={run.id} label="Run"/>{active&&<button className="button small" disabled={cancelRequested} onClick={onCancel}><Square size={12}/>{cancelRequested?'Cancel requested…':'Cancel'}</button>}</div>
     </div>
     <div className="ts-run-body">
       {showMessage&&<p className="ts-message">{active&&<Loader2 className="spin" size={14}/>}{run.message}</p>}
@@ -241,17 +243,17 @@ function RunPanel({run,policies,busy,cancelRequested,onCancel,onActivate}:{run:T
         <p>{run.result.sentence}</p>
         {run.result.disturbance&&<p className="ts-result-counts" title="Run on the same held-out starts after the verdict was computed. One object the robot has not reached yet is moved once during the episode, the same move for the teacher and the student. Only starts where it was moved in both episodes are counted. It never changes the verdict."><b>{run.result.disturbance.moved_in_both>0?<>Object moved mid-episode — teacher {run.result.disturbance.teacher.passes}/{run.result.disturbance.teacher.episodes}, kept student {run.result.disturbance.student.passes}/{run.result.disturbance.student.episodes}.</>:'Object moved mid-episode — not measured.'}</b> {run.result.disturbance.sentence}</p>}
         <p className="ts-result-counts">Paired on the same held-out starts — student passed, replay failed: {run.result.paired_vs_replay.student_only} · replay passed, student failed: {run.result.paired_vs_replay.replay_only} · both passed: {run.result.paired_vs_replay.both} · both failed: {run.result.paired_vs_replay.neither}{!!run.result.paired_vs_replay.not_judged&&<> · not judged for replay or the student: {run.result.paired_vs_replay.not_judged}</>}.</p>
-        {isCode&&<p className="ts-result-counts">{run.result.scope??<>What this rests on: the task checks and the scripted controller are this scene's own code. The harness checks that the controller only sends actuator commands, that doing nothing fails the task checks on every start used here, and it never tells the scene which starts are held-out. It cannot check that the task checks measure what their names say, and the scene's code runs in the same process as the checks, so this result assumes a scene that was not written to mislead it.</>}</p>}
+        {isCode&&<details className="run-scope"><summary>Scope of the result</summary><p className="ts-result-counts">{run.result.scope??<>What this rests on: the task checks and the scripted controller are this scene's own code. The harness checks that the controller only sends actuator commands, that doing nothing fails the task checks on every start used here, and it never tells the scene which starts are held-out. It cannot check that the task checks measure what their names say, and the scene's code runs in the same process as the checks, so this result assumes a scene that was not written to mislead it.</>}</p></details>}
       </div>}
 
-      {isCode&&<dl className="ts-facts">
+      {isCode&&<details className="run-protocol"><summary>Scene, control and evaluation settings · <code>{run.source?.program_sha256.slice(0,10)}</code></summary><dl className="ts-facts">
         <dt>Source scene</dt><dd>{run.source?.scene_name||'—'}{run.source&&<small> · {run.source.embodiment} · program <code>{run.source.program_sha256.slice(0,10)}</code></small>}</dd>
         <dt>Physics</dt><dd>Actuator-only (MuJoCo) <small>· the controller and the student act only through actuator commands; any other state write is reverted, and one found in any episode ends the run as blocked</small></dd>
         <dt>Control rate</dt><dd>{preflight?.control?<>{preflight.control.hz??'—'} Hz · {preflight.control.ticks??'—'} ticks per episode ({preflight.control.duration_s??'—'} s)</>:'not selected yet'}</dd>
         <dt>Student reads</dt><dd>{segments?.length?<><code>{segments.join(', ')}</code> <small>{run.student_observation==='robot_view'?'· its own joints and what the robot_view camera reports about the objects (an ideal detector: seen or not, and where; not pixels). No object pose from the simulator.':'· privileged simulator state, no cameras'}</small>{bestStateInput==='start'&&<small> · <b>at the first tick only</b>, then the clock: the kept student plans from where things start and does not react to anything afterwards</small>}</>:'not trained yet'}</dd>
         {run.randomization&&<><dt>Evaluation range</dt><dd>{rangeText(run.randomization)}{realized&&<small> · realized on the {realized.distinct_starts??run.holdout_seeds.length} distinct held-out starts: {realizedText(realized)}</small>}{dropped>0&&<small> · {dropped} candidate start{dropped===1?'':'s'} dropped as invalid, not distinct, or passed by a robot that does nothing</small>}</dd></>}
         <dt>Plan</dt><dd>{plannerLabel(run)} <small>· up to {run.max_iterations} teacher iteration{run.max_iterations===1?'':'s'}</small></dd>
-      </dl>}
+      </dl></details>}
 
       {baselines&&(isCode?<>
         <div className="comparison-summary ts-cards">
@@ -318,6 +320,7 @@ function IterationRow({it,isCode,isBest,showStress,servable,busy,onActivate}:{it
 
 export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActivated:()=>Promise<void>}){
   const [status,setStatus]=useState<TsStatus>();
+  const [view,setView]=useState<'results'|'history'|'setup'|'policies'>();
   const [runs,setRuns]=useState<TsRun[]>([]);
   const [policies,setPolicies]=useState<TsPolicy[]>([]);
   const [currentId,setCurrentId]=useState('');
@@ -387,6 +390,7 @@ export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActiva
   },[anyActive]);
 
   const current=runs.find(r=>r.id===currentId)||runs[0];
+  const screen=view??(current?'results':'setup');
   const claudeReady=!!status?.claude.configured;
   const source:Source=backend==='ready'?(sourceChoice??'code'):'fixture';
   // A backend that predates the planner field always plans with Claude.
@@ -469,7 +473,7 @@ export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActiva
         created=await api<TsRun>('/teacher-student/runs',backend==='ready'?{...body,planner}:body);
         setNotice(planner==='default'?'Teacher → Student run started with the default plan (no LLM).':'Agent-as-Teacher -> Policy-as-Student run started with Claude Opus 5.5 (high effort).');
       }
-      setCurrentId(created.id);await loadAll();
+      setCurrentId(created.id);await loadAll();setView('results');window.scrollTo(0,0);
     }catch(e){setError((e as Error).message);}finally{setBusy(false);}
   }
   async function activate(policyId:string){
@@ -504,7 +508,22 @@ export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActiva
     {error&&<div className="inline-error" role="alert">{error}</div>}
     {notice&&<div className="info-strip"><Check size={16}/><p>{notice}</p></div>}
 
-    <section className="comparison-setup">
+    <PageActions>
+      {!!runs.length&&<Switch label="Teacher views" value={screen} onChange={setView} options={[[ 'results','Results'],['history','Runs · '+runs.length],['policies','Checkpoints · '+policies.length]]}/>}
+      {screen!=='setup'&&<button className="button primary" onClick={()=>setView('setup')}><Plus size={15}/>New run</button>}
+    </PageActions>
+    {screen==='history'&&<Card title="Teacher runs">
+      <div className="table-scroll"><table><thead><tr><th>Run</th><th>Created</th><th>Status</th><th>Iterations</th><th>Kept student · holdout</th><th>Source</th></tr></thead>
+        <tbody>{runs.map(r=><tr key={r.id}>
+          <td><button className="table-link" onClick={()=>{setCurrentId(r.id);setView('results');}}>{r.name}</button><small>{r.source?.scene_name||'Built-in fixture'}</small></td>
+          <td><time>{new Date(r.created_at).toLocaleDateString()}</time></td>
+          <td><Badge value={r.status}/></td><td className="numeric">{r.iterations.length} / {r.max_iterations}</td>
+          <td className="numeric">{r.result?`${r.result.holdout.best.passes} / ${r.result.holdout.best.episodes}`:'—'}</td>
+          <td><RecordLink href="teacher-student/runs" label="Run" id={r.id}/></td>
+        </tr>)}</tbody>
+      </table></div>
+    </Card>}
+    {screen==='setup'&&<section className="comparison-setup">
       <div className="section-title"><Sparkles size={18}/><h2>New Teacher → Student run</h2></div>
       <div className="ts-source">
         <div className="ts-source-buttons" role="radiogroup" aria-label="Run source">
@@ -587,14 +606,15 @@ export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActiva
         {startReason&&<span className="ts-start-reason">{startReason}</span>}
         <button className="button primary" disabled={startDisabled} onClick={start}>{busy?<Loader2 className="spin" size={15}/>:<Play size={15} fill="currentColor"/>}Start Teacher → Student loop</button>
       </div>
-    </section>
+    </section>}
 
-    {!!runs.length&&<label className="field-label comparison-history">Saved run<select value={current?.id||''} onChange={e=>setCurrentId(e.target.value)}>{runs.map(r=><option key={r.id} value={r.id}>{r.name} · {r.status}{r.kind==='code_scene'?' · code scene':''}</option>)}</select></label>}
+    {screen==='results'&&!!runs.length&&<label className="field-label comparison-history">Saved run<select value={current?.id||''} onChange={e=>setCurrentId(e.target.value)}>{runs.map(r=><option key={r.id} value={r.id}>{r.name} · {r.status}{r.kind==='code_scene'?' · code scene':''}</option>)}</select></label>}
 
-    {current&&<RunPanel run={current} policies={policies} busy={busy} cancelRequested={cancelling.includes(current.id)} onCancel={()=>cancel(current.id)} onActivate={activate}/>}
+    {screen==='results'&&current&&<RunPanel run={current} policies={policies} busy={busy} cancelRequested={cancelling.includes(current.id)} onCancel={()=>cancel(current.id)} onActivate={activate}/>}
 
-    {!!policies.length&&<section className="comparison-results" style={{marginTop:18}}>
-      <div className="section-header"><div className="section-title"><h2>Trained Student Checkpoints</h2></div></div>
+    {screen==='policies'&&!policies.length&&<Empty>No checkpoints saved yet.</Empty>}
+    {screen==='policies'&&!!policies.length&&<section className="comparison-results">
+      <div className="section-header"><div className="section-title"><h2>Trained student checkpoints</h2></div></div>
       <div className="comparison-table"><table><thead><tr><th>Checkpoint</th><th>Paradigm</th><th>Demos</th><th>Holdout</th>{policyStress&&<th>Stress</th>}<th>SHA-256</th><th>Serving</th></tr></thead><tbody>
         {policies.map(p=><tr key={p.id}>
           <td><strong>{p.name}</strong>{p.active&&p.servable!==false&&<> <span className="badge pass">active</span></>}</td>
@@ -602,7 +622,7 @@ export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActiva
           <td>{p.training_episodes}</td>
           <td>{p.holdout_eval?`${pct(p.holdout_eval.pass_rate)} (${p.holdout_eval.passes}/${p.holdout_eval.episodes})`:'—'}</td>
           {policyStress&&<td>{pct(p.stress_eval?.pass_rate)}</td>}
-          <td><code>{p.policy_sha256.slice(0,10)}</code></td>
+          <td><code title={p.policy_sha256}>{p.policy_sha256.slice(0,10)}</code></td>
           <td>{p.servable===false?<>Not servable<small>{p.observation==='robot_view'?'reads its joints and the robot camera':'reads privileged simulator state'}</small></>:<button className="button small" disabled={busy||p.active} onClick={()=>activate(p.id)}>{p.active?'Serving':'Activate v2'}</button>}</td>
         </tr>)}
       </tbody></table></div>
