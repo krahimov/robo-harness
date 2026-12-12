@@ -1,0 +1,79 @@
+/* Design tokens. Every colour, size and radius in the studio comes from here. */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces, from the window back to front */
+  --bg: #0d0f0e;
+  --side: #101312;
+  --surface: #151817;
+  --raised: #1b1f1d;
+  --hover: #202522;
+  --popover: #232826;
+  --viewport-background: #171b1a;
+
+  /* Text. --ink-4 is for marks and disabled glyphs only; it does not reach text contrast. */
+  --ink: #e8ece7;
+  --ink-2: #b4bbb3;
+  --ink-3: #8c958c;
+  --ink-4: #5d655e;
+
+  --line: rgb(226 236 228 / 0.085);
+  --line-2: rgb(226 236 228 / 0.16);
+  --line-3: rgb(226 236 228 / 0.28);
+
+  /* One accent for selection, focus and work in progress */
+  --accent: #93b8ff;
+  --accent-soft: rgb(147 184 255 / 0.12);
+  --accent-line: rgb(147 184 255 / 0.42);
+
+  /* State. Always paired with a word or a glyph. */
+  --pass: #86caa1;
+  --pass-soft: rgb(134 202 161 / 0.14);
+  --fail: #f08a7e;
+  --fail-soft: rgb(240 138 126 / 0.14);
+  --warn: #e5b869;
+  --warn-soft: rgb(229 184 105 / 0.13);
+  --quiet-soft: rgb(226 236 228 / 0.07);
+
+  /* Who acted. The same policy has the same colour on every screen. */
+  --teacher: #d8ddd5;
+  --replay: #dc9d66;
+  --one-demo: #6cbdb5;
+  --student: #93b8ff;
+
+  --axis-x: #f08a7e;
+  --axis-y: #86caa1;
+  --axis-z: #93b8ff;
+
+  --primary: #eceee8;
+  --primary-ink: #121513;
+
+  /* Type */
+  --sans: 'Geist Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mono: 'Geist Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --t-xs: 11px;
+  --t-sm: 12px;
+  --t-md: 13px;
+  --t-lg: 15px;
+  --t-xl: 19px;
+  --t-num: 22px;
+
+  /* Space, in steps of 4 */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 20px;
+  --s6: 24px;
+  --s8: 32px;
+
+  --r-card: 12px;
+  --r-ctl: 8px;
+  --r-sm: 5px;
+  --r-pill: 999px;
+
+  --shadow-pop: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 16px 40px rgb(0 0 0 / 0.5);
+  --shadow-dialog: 0 1px 0 rgb(255 255 255 / 0.05) inset, 0 32px 90px rgb(0 0 0 / 0.65);
+
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}

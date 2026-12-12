@@ -1,0 +1,15 @@
+.tchart { min-width: 0; }
+.tchart figcaption { display: flex; flex-wrap: wrap; gap: 3px 14px; color: var(--ink-3); font-size: 11.5px; min-height: 20px; margin-bottom: 6px; }
+.tchart figcaption span { display: inline-flex; align-items: center; gap: 6px; }
+.tchart figcaption i { width: 9px; height: 2.5px; border-radius: 2px; }
+.tchart figcaption b { font-weight: 400; color: var(--ink); min-width: 6.5ch; }
+.tchart figcaption em { margin-left: auto; font-style: normal; }
+.tchart-plot { display: grid; grid-template-columns: 42px minmax(0, 1fr); gap: 8px; }
+.tchart-y { display: flex; flex-direction: column; justify-content: space-between; text-align: right; font-size: 10.5px; line-height: 1; color: var(--ink-3); margin: -4px 0; }
+.tchart-area { position: relative; touch-action: none; }
+.tchart-area.seek { cursor: ew-resize; }
+.tchart-area svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.tchart-head { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--ink); pointer-events: none; }
+.tchart-head::before { content: ''; position: absolute; top: -3px; left: -2.5px; width: 6px; height: 6px; border-radius: 50%; background: var(--ink); }
+.tchart-head.hover { background: var(--line-3); } .tchart-head.hover::before { display: none; }
+.tchart-mark { position: absolute; bottom: -3px; width: 5px; height: 5px; margin-left: -2.5px; rotate: 45deg; background: var(--tone); }
