@@ -50,7 +50,7 @@ The protocol is written down and hashed before anything runs: the question, the 
 
 Each arm is compared with the reference arm by an exact two-sided sign test on the seeds where the two disagree. With several arms the threshold is alpha divided by the number of comparisons. The outcome is *better*, *worse*, *no difference shown* or *inconclusive*. "No difference shown" does not mean equal, and a confirm attempt without a pass or fail verdict makes the arm inconclusive.
 
-Limits: a confirm phase has at most 24 seeds per arm, so only large differences can be shown. While it runs, an attempt that is opened directly in Workspace still shows its own verdict. Stopping a confirm phase early ends the study as inconclusive, so an early look cannot improve the result.
+Limits: a confirm phase has at most 24 seeds per arm, so only large differences can be shown. While it runs, the API leaves the verdicts out of every answer about its experiments and comparison, and refuses to judge its recordings again. Stopping a confirm phase early ends the study as inconclusive, so an early look cannot improve the result.
 
 | Request | Effect |
 | --- | --- |

@@ -231,11 +231,29 @@ def _notes(protocol: dict[str, Any]) -> list[dict[str, str]]:
     return notes
 
 
-def _seen_seeds(protocol: dict[str, Any]) -> list[dict[str, str]]:
-    """Said before a study is saved, while its seeds can still be chosen differently."""
+def _used_confirm_seeds(protocol: dict[str, Any]) -> int:
+    return len(set(protocol["phases"]["confirm"]["seeds_by_attempt"][0]) & {episode["scene"].get("seed") for episode in db.all_records("episode")})
+
+
+def _seen_seeds(protocol: dict[str, Any], own_id: str | None = None) -> list[dict[str, str]]:
+    """Said until confirm starts: before saving, the seeds can still be chosen differently; afterwards, a new study can be registered."""
     confirm = set(protocol["phases"]["confirm"]["seeds_by_attempt"][0])
-    used = len(confirm & {episode["scene"].get("seed") for episode in db.all_records("episode")})
-    return [{"tone": "warn", "text": f"{used} of the {len(confirm)} confirm seeds already appear in runs on this machine. Choose seeds that nobody has looked at."}] if used else []
+    notes = []
+    if used := _used_confirm_seeds(protocol):
+        notes.append({"tone": "warn", "text": f"{used} of the {len(confirm)} confirm seeds already appear in runs on this machine. "
+            + ("Choose seeds that nobody has looked at." if own_id is None else "A confirm phase started now would not be a first look at them.")})
+    for other in db.all_records("study"):
+        shared = confirm & {seed for phase in other["protocol"]["phases"].values() for block in phase["seeds_by_attempt"] for seed in block}
+        if other["id"] != own_id and shared:
+            notes.append({"tone": "warn", "text": f"{len(shared)} of the {len(confirm)} confirm seeds are also in the protocol of the study “{other['name']}”. "
+                "Whichever study runs second does not test on seeds that nobody has looked at."})
+    return notes
+
+
+def _first_look(confirm: dict[str, Any]) -> list[dict[str, str]]:
+    """Kept with the result: whether the seeds of the confirm phase had been run before it started."""
+    used = confirm.get("seeds_already_run")
+    return [{"tone": "warn", "text": f"{used} of the {len(confirm['seeds'])} confirm seeds had already been run on this machine when the confirm phase started. Its result is not a first look at them."}] if used else []
 
 
 # --- Evidence of a phase ----------------------------------------------------------------------------------------
@@ -422,7 +440,8 @@ def _read(id: str) -> dict[str, Any]:
 
 def study_detail(id: str) -> dict[str, Any]:
     study = _read(id)
-    return {**study_view(study, Evidence()), "notes": _notes(study["protocol"])}
+    confirm = next((attempt for attempt in study["attempts"] if attempt["phase"] == "confirm"), None)
+    return {**study_view(study, Evidence()), "notes": (_first_look(confirm) if confirm else _seen_seeds(study["protocol"], id)) + _notes(study["protocol"])}
 
 
 def list_studies_view(evidence: Evidence | None = None) -> list[dict[str, Any]]:
@@ -501,6 +520,8 @@ def start_phase(id: str, phase: PhaseId):
             horizon_steps=protocol["horizon_steps"], instructions=protocol["instructions"], task_id=protocol["task_id"])
         # The attempt is recorded before its runs exist: if the process dies in between, the seeds count as used.
         attempt = {"phase": phase, "attempt": len(plan["attempts"]) + 1, "seeds": seeds, "started_at": db.now(), "comparison_id": None}
+        if phase == "confirm":
+            attempt["seeds_already_run"] = _used_confirm_seeds(protocol)
         db.update("study", id, attempts=[*study["attempts"], attempt])
         try:
             comparison = create_comparison(spec)
@@ -544,7 +565,7 @@ def lock_study(id: str):
             "question": view["question"],
             "protocol_sha256": view["protocol_sha256"],
             "locked_at": locked_at,
-            "phases": [{key: attempt[key] for key in ("phase", "attempt", "seeds", "comparison_id", "status", "started_at", "finished_at", "runtime", "gate")}
+            "phases": [{key: attempt[key] for key in ("phase", "attempt", "seeds", "seeds_already_run", "comparison_id", "status", "started_at", "finished_at", "runtime", "gate") if key in attempt}
                 for phase in view["phases"] for attempt in phase["attempts"]],
             "result": view["result"],
             "evidence": [{"arm": arm["name"], "experiment_id": arm["experiment_id"], **{key: cell[key] for key in ("seed", "status", "episode_id", "evaluation_id")},

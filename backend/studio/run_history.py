@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from studio import storage as db
-from studio.comparisons import interval
+from studio.comparisons import WITHHELD, confirm_in_progress, interval
 from studio import studies
 from studio.provenance import file_entry, machine, runtime_stamp, without_host_paths
 
@@ -19,7 +19,6 @@ router = APIRouter(prefix="/api")
 
 KINDS = {"experiment": "experiment", "comparison": "comparison", "teacher-student": "teacher_student_run", "scene": "scene", "study": "study"}
 CELL = {"pass", "fail", "unknown", "error", "pending"}
-WITHHELD = "This is the confirm phase of a study. Its verdicts are shown when every attempt has finished."
 
 
 def _seconds(start: str | None, end: str | None) -> float | None:
@@ -61,6 +60,11 @@ def _row(kind: str, record: dict[str, Any], **extra: Any) -> dict[str, Any]:
 
 
 def _tally(cells: list[dict[str, Any]]) -> dict[str, Any]:
+    """A run that first develops a program is measured by its final evaluations only, as the run itself reports it."""
+    if any(cell.get("phase") for cell in cells):
+        final = [cell for cell in cells if cell.get("phase") == "holdout" and cell["eligible"] is not None]
+        passes = sum(cell["eligible"] for cell in final)
+        return {"passes": passes, "resolved": len(final), "ci95": interval(passes, len(final))}
     passes = sum(cell["status"] == "pass" for cell in cells)
     resolved = passes + sum(cell["status"] == "fail" for cell in cells)
     return {"passes": passes, "resolved": resolved, "ci95": interval(passes, resolved)}
@@ -71,8 +75,13 @@ def _episode_cells(episodes: list[dict[str, Any]], evaluations: dict[str, dict[s
     for episode in sorted(episodes, key=lambda item: item["index"]):
         evaluation_id = episode.get("initial_evaluation_id") or episode.get("evaluation_id")
         status = evaluations.get(evaluation_id, {}).get("status", "pending")
-        cells.append({"key": str(episode["index"]), "seed": episode["scene"].get("seed"),
-            "status": status if status in CELL else "unknown", "episode_id": episode["id"], "evaluation_id": evaluation_id})
+        cell = {"key": str(episode["index"]), "seed": episode["scene"].get("seed"),
+            "status": status if status in CELL else "unknown", "episode_id": episode["id"], "evaluation_id": evaluation_id}
+        if episode.get("phase"):
+            eligible = episode.get("eligible")
+            # The judge can pass an attempt that the fixed state checks fail. Such an attempt does not count as passed.
+            cell.update(phase=episode["phase"], eligible=eligible, status="fail" if status == "pass" and eligible is False else cell["status"])
+        cells.append(cell)
     return cells
 
 
@@ -90,17 +99,10 @@ def _best_holdout(run: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _confirm_in_progress(comparison, experiments: dict[str, dict[str, Any]]) -> set[str]:
-    """Runs of a study's confirm phase that has not ended. A study shows no verdict before then, so neither does this list."""
-    ids = {c["experiment_id"] for c in comparison.get("conditions") or []}
-    waiting = any(experiments.get(id, {}).get("status") in {"queued", "running"} for id in ids)
-    return ids if comparison.get("study_phase") == "confirm" and waiting else set()
-
-
 def _experiment_row(record, episodes, evaluations, withheld=False):
     cells = _episode_cells(episodes, evaluations)
     if withheld:
-        cells = [{**cell, "status": "pending", "evaluation_id": None} for cell in cells]
+        cells = [{**cell, "status": "pending", "evaluation_id": None, **({"eligible": None} if cell.get("phase") else {})} for cell in cells]
         return _row("experiment", record, method=record.get("adapter"), planned=record.get("episodes"), cells=cells, withheld=True,
             parent={"kind": "comparison", "id": record["comparison_id"]}, note=WITHHELD)
     return _row("experiment", record, method=record.get("adapter"), planned=record.get("episodes"), cells=cells, **_tally(cells),
@@ -169,7 +171,7 @@ def list_runs():
     grouped = _by_experiment(db.all_records("episode"))
     stored = {e["id"]: e for e in db.all_records("experiment")}
     comparisons = db.all_records("comparison")
-    hidden = {id for c in comparisons for id in _confirm_in_progress(c, stored)}
+    hidden = {id for c in comparisons for id in confirm_in_progress(c, stored)}
     experiments = {id: _experiment_row(e, grouped.get(id, []), evaluations, id in hidden) for id, e in stored.items()}
     rows = [*experiments.values(),
         *(_comparison_row(c, experiments) for c in comparisons),
@@ -212,9 +214,14 @@ def _trace_experiment(record):
         if evaluation:
             records.append(_record(f"Episode {episode['index']} verdict", "evaluation", evaluation, evaluation.get("status")))
     inputs = [{"kind": "evaluation", "id": cell["evaluation_id"], "field": "status", "value": cell["status"], "seed": cell["seed"]} for cell in cells]
+    passed, resolved = "episodes whose first verdict is `pass`", "episodes whose first verdict is `pass` or `fail`"
+    if any(cell.get("phase") for cell in cells):
+        inputs = [{"kind": "episode", "id": cell["episode_id"], "field": "eligible", "value": cell["eligible"], "seed": cell["seed"]} for cell in cells if cell.get("phase") == "holdout"]
+        passed = "final evaluations that passed both the judge and the fixed state checks; development attempts are not counted"
+        resolved = "final evaluations that finished; development attempts are not counted"
     numbers = [
-        _number("Passed", tally["passes"], "episodes whose first verdict is `pass`", inputs),
-        _number("Resolved", tally["resolved"], "episodes whose first verdict is `pass` or `fail`", inputs),
+        _number("Passed", tally["passes"], passed, inputs),
+        _number("Resolved", tally["resolved"], resolved, inputs),
         _number("95% interval", tally["ci95"], "Wilson score interval of passed / resolved", []),
     ]
     return records, files, numbers
@@ -324,7 +331,7 @@ def run_trace(kind: str, id: str):
     if kind == "experiment":
         evaluations = {e["id"]: e for e in db.all_records("evaluation")}
         parent = db.get("comparison", record["comparison_id"]) if record.get("comparison_id") else {}
-        hidden = _confirm_in_progress(parent, {c["experiment_id"]: db.get("experiment", c["experiment_id"]) for c in parent.get("conditions") or []})
+        hidden = confirm_in_progress(parent, {c["experiment_id"]: db.get("experiment", c["experiment_id"]) for c in parent.get("conditions") or []})
         row = _experiment_row(record, [e for e in db.all_records("episode") if e["experiment_id"] == id], evaluations, id in hidden)
         records, files, numbers = _trace_experiment(record)
         if id in hidden:
@@ -333,7 +340,7 @@ def run_trace(kind: str, id: str):
         evaluations = {e["id"]: e for e in db.all_records("evaluation")}
         grouped = _by_experiment(db.all_records("episode"))
         members = [db.get("experiment", c["experiment_id"]) for c in record.get("conditions") or []]
-        hidden = _confirm_in_progress(record, {m["id"]: m for m in members})
+        hidden = confirm_in_progress(record, {m["id"]: m for m in members})
         row = _comparison_row(record, {m["id"]: _experiment_row(m, grouped.get(m["id"], []), evaluations, m["id"] in hidden) for m in members})
         records, files, numbers = [_record("Comparison", "comparison", record)], [], []
         for condition, member in zip(record.get("conditions") or [], members):

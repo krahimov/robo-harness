@@ -79,6 +79,22 @@ def test_failed_and_interrupted_work_is_listed_without_host_paths(client):
     assert "Idea" not in rows
 
 
+def test_a_developed_program_is_measured_by_its_final_evaluations_only(client):
+    judge = client.get("/api/bootstrap").json()["judges"][0]
+    run = storage.save("experiment", {"name": "Program", "status": "completed", "adapter": "astra", "episodes": 3, "judge": judge, "context": []})
+    # Two development attempts, then three final ones. The judge passed the last, but the fixed state checks did not.
+    for index, (phase, verdict, eligible) in enumerate([("development", "fail", False), ("development", "pass", True), ("holdout", "pass", True), ("holdout", "pass", True), ("holdout", "pass", False)]):
+        episode = storage.save("episode", {"experiment_id": run["id"], "index": index + 1, "phase": phase, "scene": {"seed": 40 + index}, "eligible": eligible})
+        evaluation = storage.save("evaluation", {"episode_id": episode["id"], "judge": judge, "status": verdict})
+        storage.update("episode", episode["id"], evaluation_id=evaluation["id"], initial_evaluation_id=evaluation["id"])
+    row = next(item for item in client.get("/api/runs").json() if item["id"] == run["id"])
+    assert (row["passes"], row["resolved"], row["ci95"]) == (2, 3, interval(2, 3))
+    assert [(cell["phase"], cell["status"]) for cell in row["cells"]] == [("development", "fail"), ("development", "pass"), ("holdout", "pass"), ("holdout", "pass"), ("holdout", "fail")]
+    numbers = {number["label"]: number for number in client.get(f"/api/runs/experiment/{run['id']}").json()["numbers"]}
+    assert numbers["Passed"]["value"] == 2 == sum(item["value"] for item in numbers["Passed"]["inputs"]) and numbers["Resolved"]["value"] == 3
+    assert "development attempts are not counted" in numbers["Passed"]["formula"]
+
+
 def test_teacher_student_counts_are_recounted_from_the_seeds(client):
     split = {"episodes": 3, "passes": 2, "ci95": interval(2, 3), "per_seed": [{"seed": 5, "passed": True}, {"seed": 6, "passed": False}, {"seed": 7, "passed": True}]}
     run = storage.save("teacher_student_run", {"name": "Run", "status": "completed", "best_policy_id": "p1", "holdout_episodes": 3,

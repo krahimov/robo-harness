@@ -16,6 +16,7 @@ from studio.adapters.world import make_world
 from studio.adapters.models import ReplayModel, HTTPModel, build_model, adapter_statuses
 from studio.judges import DEFAULT_RUBRIC, evaluate, rendered_frames, judge_connection, judge_connections
 from studio import authoring_api, comparisons, judge_lab_api, task_api, assets, blender_adapter, blender_render, scene_packages, robot_visuals, audit, dataset_export, teacher_student, real_ingest, model_layout, run_history, studies
+from studio.comparisons import WITHHELD, is_withheld
 from studio.schemas import task_for_scene
 from studio import calibration_sets
 
@@ -350,6 +351,9 @@ def create_experiment(spec: ExperimentCreate):
         return enqueue_experiment(prepare_experiment(spec))
 
 
+VERDICT_FIELDS = {"evaluation_id", "initial_evaluation_id", "state_verdict", "eligible"}
+
+
 @app.get("/api/experiments/{id}")
 def experiment_detail(id: str):
     experiment = db.get("experiment", id)
@@ -359,7 +363,10 @@ def experiment_detail(id: str):
     for episode in episodes:
         episode["evaluations"] = [v for v in evaluations if v["episode_id"] == episode["id"]]
         episode["reviews"] = [r for r in reviews if r["episode_id"] == episode["id"]]
-    return {**experiment, "results": episodes}
+    withheld = is_withheld(experiment)
+    if withheld:
+        episodes = [{**{k: v for k, v in e.items() if k not in VERDICT_FIELDS}, "evaluations": [], "reviews": []} for e in episodes]
+    return {**experiment, "withheld": withheld, "results": episodes}
 
 
 @app.post("/api/experiments/{id}/cancel")
@@ -395,6 +402,8 @@ def rejudge_episode(id: str, spec: Rejudge):
     judge = db.get("judge", spec.judge_id)
     if judge["kind"] == "vlm" and not judge_connection(judge)["configured"]:
         raise HTTPException(409, judge_connection(judge)["message"])
+    if is_withheld(db.get("experiment", episode["experiment_id"])):
+        raise HTTPException(409, WITHHELD)
     evaluation = save_evaluation(id, db.read_artifact(episode["artifact_id"]), judge)
     db.update("episode", id, evaluation_id=evaluation["id"])
     return evaluation

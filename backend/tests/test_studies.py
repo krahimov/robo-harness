@@ -353,7 +353,7 @@ def test_a_running_phase_cannot_be_started_twice(client, held):
 def test_confirm_verdicts_are_withheld_until_every_attempt_finished(client, monkeypatch):
     from studio import main
     study = run(client, create(client), "qualify", "pilot")
-    seen, listed, traced, original = [], [], [], main.save_evaluation
+    seen, listed, traced, opened, refused, original = [], [], [], [], [], main.save_evaluation
 
     def peek(*args):
         evaluation = original(*args)
@@ -362,7 +362,10 @@ def test_confirm_verdicts_are_withheld_until_every_attempt_finished(client, monk
         listed.append(client.get("/api/runs").json())
         comparison = phase_of(seen[-2], "confirm")["attempts"][0]["comparison_id"]
         traced.append(client.get(f"/api/runs/comparison/{comparison}").json())
-        traced.append(client.get(f"/api/runs/experiment/{storage.get('episode', args[0])['experiment_id']}").json())
+        experiment = storage.get("episode", args[0])["experiment_id"]
+        traced.append(client.get(f"/api/runs/experiment/{experiment}").json())
+        opened.append((client.get(f"/api/experiments/{experiment}").json(), client.get(f"/api/comparisons/{comparison}").json(), client.get(f"/api/comparisons/{comparison}/export").json()))
+        refused.append(client.post(f"/api/episodes/{args[0]}/evaluate", json={"judge_id": study["protocol"]["judge"]["id"]}))
         return evaluation
     monkeypatch.setattr(main, "save_evaluation", peek)
     done = run(client, study, "confirm")
@@ -379,8 +382,36 @@ def test_confirm_verdicts_are_withheld_until_every_attempt_finished(client, monk
         assert all(arm["passes"] is None for row in hidden for arm in row.get("arms") or [])
     for trace in traced:
         assert trace["run"]["withheld"] and not trace["numbers"] and not any(record["kind"] == "evaluation" for record in trace["records"])
+    for experiment, comparison, exported in opened:
+        assert experiment["withheld"] and comparison["withheld"] and experiment["results"]
+        for result in [*experiment["results"], *(episode for part in exported["experiments"] for episode in part["results"])]:
+            assert not result["evaluations"] and not result["reviews"] and not main.VERDICT_FIELDS & set(result)
+        for condition in [*comparison["conditions"], *exported["comparison"]["conditions"]]:
+            assert condition["success_rate"] is None and condition["confidence_interval"] is None and condition["paired"]["delta"] is None
+            assert {attempt["status"] for attempt in condition["attempts"]} <= {"pending"} and not any(attempt["evaluation_id"] for attempt in condition["attempts"])
+    assert {response.status_code for response in refused} == {409}
+    comparison = client.get(f"/api/comparisons/{phase_of(done, 'confirm')['attempts'][0]['comparison_id']}").json()
+    assert not comparison["withheld"] and comparison["conditions"][0]["success_rate"] is not None
+    detail = client.get(f"/api/experiments/{comparison['conditions'][0]['experiment_id']}").json()
+    assert not detail["withheld"] and all(result["evaluations"] for result in detail["results"])
     assert not any(row["withheld"] for row in client.get("/api/runs").json())
     assert client.post(f"/api/studies/{study['id']}/cancel").status_code == 409
+
+
+def test_confirm_seeds_that_were_already_run_or_reserved_are_said_and_kept(client):
+    first = create(client)
+    assert not [note for note in first["notes"] if note["tone"] == "warn" and "seeds are also in" in note["text"]]
+    second = create(client, name="Same seeds again")
+    assert any("“Second demonstration”" in note["text"] and note["text"].startswith("2 of the 2") for note in second["notes"])
+    first = run(client, first, "qualify", "pilot", "confirm")
+    assert phase_of(first, "confirm")["attempts"][0]["seeds_already_run"] == 0
+    second = client.get(f"/api/studies/{second['id']}").json()
+    assert any("already appear in runs" in note["text"] for note in second["notes"])
+    second = run(client, second, "qualify", "pilot", "confirm")
+    assert phase_of(second, "confirm")["attempts"][0]["seeds_already_run"] == 2
+    assert any("not a first look" in note["text"] for note in second["notes"])
+    locked = client.post(f"/api/studies/{second['id']}/lock").json()
+    assert locked["lock"]["snapshot"]["phases"][-1]["seeds_already_run"] == 2 and locked["lock"]["matches"] is True
 
 
 def test_a_full_queue_refuses_the_phase_and_leaves_nothing_behind(client, held):
