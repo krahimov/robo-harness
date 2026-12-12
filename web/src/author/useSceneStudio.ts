@@ -90,6 +90,7 @@ export function useSceneStudio(){
   }
   async function acceptScene(scene:AuthoredScene,keepPrompt=false){remember(scene);await selectScene(scene,keepPrompt);}
   useEffect(()=>{
+    let live=true;
     mounted.current=true;const initialization=++selection.current;
     async function load(){
       try{
@@ -99,12 +100,12 @@ export function useSceneStudio(){
         const remembered=localStorage.getItem('studio.author.scene');
         const initial=saved.find(item=>item.id===remembered)??saved[0];
         if(initial)await selectScene(initial);
-      }catch(reason){if(mounted.current)setError((reason as Error).message);}
-      finally{if(mounted.current)setLoading(false);}
+      }catch(reason){if(live)setError((reason as Error).message);}
+      finally{if(live)setLoading(false);}
     }
     load();
     api<AuthorStatus>('/author/status').then(value=>{
-      if(!mounted.current)return;
+      if(!live)return;
       setAuthor(value);
       setConfig(prev=>{
         const next={...prev};
@@ -121,7 +122,7 @@ export function useSceneStudio(){
       });
     }).catch(()=>{});
     api<{components:SceneComponent[]}|SceneComponent[]>('/scene-components').then(value=>{if(mounted.current)setComponents(Array.isArray(value)?value:value.components);}).catch(()=>{});
-    return()=>{mounted.current=false;selection.current++;};
+    return()=>{live=false;mounted.current=false;selection.current++;};
   },[]);
   useEffect(()=>{if(current?.id)localStorage.setItem('studio.author.scene',current.id);},[current?.id]);
   useEffect(()=>{if(!loading&&!running)localStorage.setItem(draftKey(current?.id),prompt);},[current?.id,prompt,loading,running]);
@@ -150,7 +151,7 @@ export function useSceneStudio(){
     return()=>clearInterval(timer);
   },[playing,artifact]);
 
-  function newScene(){persistDraft();selection.current++;currentId.current=undefined;localStorage.removeItem('studio.author.scene');setCurrent(undefined);setConversation([]);setArtifact(undefined);setObjects([]);setSelectedId(null);setTrajectoryRender(undefined);setConfig({...emptyConfig,provider:config.provider,builder:'code',embodiment:config.embodiment});setPrompt('');setError('');setNotice('');setPlaying(false);setFrameIndex(0);setEditing(false);}
+  function newScene(){persistDraft();selection.current++;currentId.current=undefined;localStorage.removeItem('studio.author.scene');setCurrent(undefined);setConversation([]);setArtifact(undefined);setObjects([]);setSelectedId(null);setTrajectoryRender(undefined);setConfig({...emptyConfig,provider:config.provider,builder:config.builder,embodiment:config.embodiment});setPrompt('');setError('');setNotice('');setPlaying(false);setFrameIndex(0);setEditing(false);}
   async function saveDraft(){
     const useCode=config.builder==='code'||isGeneralEmbodiment(config.embodiment);
     const compatibleParent=current&&((current.builder==='code')===useCode)&&(isGeneralEmbodiment(current.embodiment)===isGeneralEmbodiment(config.embodiment))?current:undefined;

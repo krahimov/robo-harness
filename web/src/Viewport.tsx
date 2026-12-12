@@ -6,7 +6,8 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {Maximize2, Layers, RotateCcw, Move, LockKeyhole, X} from 'lucide-react';
 import {Switch} from './Studio';
 import {landmarks,projectLabels} from './landmarks';
-import type {Frame,MeshAssetData} from './types';
+import type {Artifact,Frame} from './types';
+import {trackedObject} from './recording';
 import './viewport-editing.css';
 
 let pandaVisuals:Promise<THREE.Group>|undefined;
@@ -34,11 +35,10 @@ export type EditableSceneObject = {
 
 type ViewportProps = {
   frame?:Frame;
-  meshLibrary?:Record<string,MeshAssetData>;
+  artifact?:Artifact;
   sceneKey?:string;
   compact?:boolean;
   cameraRef?:RefObject<HTMLCanvasElement|null>;
-  frames?:Frame[];
   objects?:EditableSceneObject[];
   selectedObjectId?:string|null;
   onSelectObject?:(id:string|null)=>void;
@@ -48,7 +48,10 @@ type ViewportProps = {
 };
 
 const isWorldScale=(embodiment?:string)=>embodiment==='code-world-v1'||embodiment==='unitree-g1-humanoid-v1'||embodiment==='unitree-go2-quadruped-v1'||embodiment==='franka-freeform-v1'||embodiment==='general-world-v1';
-export default function Viewport({frame,frames,cameraRef,meshLibrary,sceneKey,compact=false,objects=[],selectedObjectId=null,onSelectObject,onMoveObject,editing=false,disabled=false}:ViewportProps) {
+export default function Viewport({frame,artifact,cameraRef,sceneKey,compact=false,objects=[],selectedObjectId=null,onSelectObject,onMoveObject,editing=false,disabled=false}:ViewportProps) {
+  const frames=artifact?.frames;
+  const meshLibrary=artifact?.mesh_library;
+  const track=trackedObject(artifact);
   const host=useRef<HTMLDivElement>(null);
   const update=useRef<(frame?:Frame)=>void>(()=>{});
   const syncEditing=useRef<()=>void>(()=>{});
@@ -60,8 +63,8 @@ export default function Viewport({frame,frames,cameraRef,meshLibrary,sceneKey,co
   const [view,setView]=useState<'orbit'|'top'|'robot'>('orbit');
   const [panel,setPanel]=useState(false);
   const [layers,setLayers]=useState({grid:true,labels:true,path:true,shadows:true});
-  const display=useRef({layers,panel,frames,cameraRef});
-  display.current={layers,panel,frames,cameraRef};
+  const display=useRef({layers,panel,frames,cameraRef,track});
+  display.current={layers,panel,frames,cameraRef,track};
   const redraw=useRef(true);
   const robotView=view==='robot';
   // Robot view: look through the scene's `robot_view` camera (the robot's own eyes) instead of the free camera.
@@ -71,7 +74,7 @@ export default function Viewport({frame,frames,cameraRef,meshLibrary,sceneKey,co
   robotViewOn.current=robotView&&!editing;
   useEffect(()=>{if(editing||!robotCamera)setView(v=>v==='robot'?'orbit':v);},[editing,!!robotCamera]);
   useEffect(()=>{setView('orbit');},[sceneKey]);
-  useEffect(()=>{redraw.current=true;},[view,panel,layers,frames,cameraRef]);
+  useEffect(()=>{redraw.current=true;},[view,panel,layers,frames,cameraRef,track]);
   const [dragging,setDragging]=useState(false);
   const instructionsId=useId();
   const selected=objects.find(object=>object.id===selectedObjectId);
@@ -403,17 +406,18 @@ export default function Viewport({frame,frames,cameraRef,meshLibrary,sceneKey,co
       if(pendingPanda&&!drag){installPanda();update.current(lastFrame);}
       const robot=lastFrame?.cameras?.robot_view;
       const eye=robotViewOn.current?robot:undefined;
-      const {layers,panel,frames,cameraRef}=display.current;
+      const {layers,panel,frames,cameraRef,track}=display.current;
       if(!eye&&!freeView)controls.update();
       if(!redraw.current&&feed===(cameraRef?.current??null))return;
       redraw.current=false;
       if(frames!==lastRecording){
         lastRecording=frames;
-        const key=frames&&Object.keys(frames[0]?.objects??{})[0];
-        const path=key?frames!.flatMap(f=>f.objects?.[key]?[new THREE.Vector3().fromArray(f.objects[key].position)]:[]):[];
+        const path=frames&&track?frames.map(f=>f.objects?.[track]?.position):[];
+        // Never interpolate missing samples into a measured trajectory.
+        const points=path.every(p=>p!=null)?path.map(p=>new THREE.Vector3().fromArray(p!)):[];
         trace.geometry.dispose();
-        trace.geometry=new THREE.BufferGeometry().setFromPoints(path);
-        if(path.length)trace.computeLineDistances();
+        trace.geometry=new THREE.BufferGeometry().setFromPoints(points);
+        if(points.length)trace.computeLineDistances();
       }
       if(eye){
         if(!freeView){freeView={position:camera.position.clone(),quaternion:camera.quaternion.clone(),target:controls.target.clone(),fov:camera.fov,near:camera.near};controls.enabled=false;}
@@ -475,7 +479,7 @@ export default function Viewport({frame,frames,cameraRef,meshLibrary,sceneKey,co
     {panel&&<div className="layers" onKeyDown={e=>{if(e.key==='Escape')setPanel(false);}}>
       <div className="between"><strong>Scene layers</strong><button aria-label="Close layers" onClick={()=>setPanel(false)}><X size={14}/></button></div>
       {(['grid','labels','path','shadows'] as const).map(id=>{
-        if((id==='path'&&(!frames?.length||!Object.keys(frame?.objects??{}).length))||(id==='labels'&&!points.length))return null;
+        if((id==='path'&&(!frames?.length||!track))||(id==='labels'&&!points.length))return null;
         const disabled=(robotView&&id!=='shadows')||(editing&&(id==='path'||id==='labels'));
         return <label key={id}><input type="checkbox" checked={layers[id]&&!disabled} disabled={disabled} onChange={()=>setLayers({...layers,[id]:!layers[id]})}/>{{grid:'Grid · 10 cm',labels:'Labels',path:'Object path',shadows:'Shadows'}[id]}</label>;
       })}

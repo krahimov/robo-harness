@@ -268,5 +268,5 @@
 .availability{color:var(--warning);background:var(--warning-bg);padding:9px 14px;border-radius:var(--control);margin-bottom:var(--gap);font-size:12px}
 .availability+.workspace-grid{height:clamp(560px,calc(100dvh - 284px),925px)}
 .workspace-grid .empty-state{overflow:auto}
-.workspace-grid .camera-image{max-height:340px;object-fit:contain}
+.empty-state .camera-image{max-height:340px;object-fit:contain}
 @media(max-width:950px){.availability+.workspace-grid{height:auto}}
