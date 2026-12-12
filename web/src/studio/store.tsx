@@ -85,8 +85,10 @@ function useStudioState() {
   // First load: the newest demonstration is the starting context, and its recording is what the viewer shows.
   useEffect(() => {
     let live = true;
-    refresh().then(next => {
+    // Stored in one step with the set-up, so a form opened directly by its address starts from the real one.
+    api<Bootstrap>('/bootstrap').then(next => {
       if (!live) return;
+      setData(next); setOffline('');
       const first = next.demos[0];
       change({ judgeId: next.judges[0]?.id || '' });
       if (!first) return;
@@ -94,7 +96,7 @@ function useStudioState() {
       if (ticket.current === 0) openRecording(first.artifact_id, first.name).catch(problem => setError(problem.message));
     }).catch(problem => live && setOffline(problem.message));
     return () => { live = false; };
-  }, [refresh, change, startFrom, openRecording]);
+  }, [change, startFrom, openRecording]);
 
   // The status bar shows live queue state. Poll faster while something is running, not at all in a hidden tab.
   const working = !!system?.lanes.some(lane => lane.running.length || lane.waiting.length);

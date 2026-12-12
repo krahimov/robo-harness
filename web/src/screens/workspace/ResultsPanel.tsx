@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Camera, Check, Download, RefreshCw, RotateCcw, Save, ShieldCheck, Square, X } from 'lucide-react';
 import { Badge, Button, Empty, Loading, More, Notice, StatusBadge, useToast } from '../../ui';
 import { Meter, SeedGrid } from '../../ui/charts';
-import { adapterName, dateTime, humanize, plural } from '../../ui/format';
+import { adapterName, dateTime, humanize, plural, tidyNumbers } from '../../ui/format';
 import { api, type Demo, type Episode, type Experiment } from '../../types';
 import { download, fileName, firstVerdict } from '../../studio/records';
 import { isActive, MAX_CONTEXT, setupFrom, useStudio } from '../../studio/store';
@@ -59,7 +59,7 @@ export function ResultsPanel({ run, frameIndex }: { run?: Experiment; frameIndex
           <Button size="sm" icon={Camera} disabled={busy} onClick={() => perform(async () => setCamera(await api<CameraFrame>(`/episodes/${episode.id}/camera?frame=${frameIndex}`)))}>Camera frame</Button>
           <Button size="sm" icon={RefreshCw} disabled={busy || !setup.judgeId} title="Adds an evaluation by the judge chosen in Set up. The first verdict is kept." onClick={() => perform(async () => { await api(`/episodes/${episode.id}/evaluate`, { judge_id: setup.judgeId }); await reloadRun(run.id); toast('New judge evaluation saved.'); })}>Judge again</Button>
         </div>
-        {episode.state_verdict && <More summary={`Fixed numerical checks: ${episode.state_verdict.status}`}><ul className="stack tight">{episode.state_verdict.outcomes.map(outcome => <li key={outcome.id} className="hint">{humanize(outcome.id)}: {outcome.status}. {outcome.explanation}</li>)}</ul></More>}
+        {episode.state_verdict && <More summary={`Fixed numerical checks: ${episode.state_verdict.status}`}><ul className="stack tight">{episode.state_verdict.outcomes.map(outcome => <li key={outcome.id} className="hint">{humanize(outcome.id)}: {outcome.status}. {tidyNumbers(outcome.explanation)}</li>)}</ul></More>}
         {episode.evaluations.length > 1 && <More open={episode.evaluations.some(item => item.status !== evaluation.status)} summary={`${episode.evaluations.length} evaluations of this attempt`}><ul className="stack tight">{episode.evaluations.map((item, index) => <li key={item.id} className="row between"><span>{item.judge.name}, v{item.judge.version}{index === episode.evaluations.length - 1 && <span className="muted"> (first, used in reports)</span>}</span><StatusBadge status={item.status} /></li>)}</ul></More>}
         {!!episode.feedback_trace?.length && <More open summary={`Camera checkpoints (${episode.feedback_trace.length})`}><ul className="stack tight">{episode.feedback_trace.map(trace => <li key={trace.checkpoint} className="hint"><strong className="num">{trace.t.toFixed(2)} s</strong> {trace.decision}. {trace.summary} {trace.evidence_artifact_id && <a href={'/api/artifacts/' + trace.evidence_artifact_id} target="_blank" rel="noreferrer">Images and state</a>}</li>)}</ul></More>}
       </section>}

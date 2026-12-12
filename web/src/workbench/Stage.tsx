@@ -1,7 +1,7 @@
 /** The 3D picture with its view switcher, layers, callouts and editing hints. */
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Box, ChevronDown, Layers, LockKeyhole, Maximize2, Minus, Move, Plus, RotateCcw, Video } from 'lucide-react';
-import { Checkbox, IconButton, Popover, cx } from '../ui';
+import { Checkbox, IconButton, Loading, Popover, cx } from '../ui';
 import { embodimentName, fixed } from '../ui/format';
 import { createEngine, type EditableSceneObject, type Engine, type EngineConfig, type Overlays, type Path, type Preset, type ViewId } from './engine';
 import { cameraName, hasGripper, mm, type Workbench } from './model';
@@ -23,11 +23,13 @@ export type StageProps = {
   /** The canvas that shows a scene camera next to the main picture, with the camera's name. */
   inset?: { canvas: HTMLCanvasElement | null; camera: string | null };
   view?: ViewId; onView?: (view: ViewId) => void;
+  /** The recording is on its way; say so instead of saying that there is none. */
+  loading?: boolean;
   children?: ReactNode;
 };
 const NO_OBJECTS: EditableSceneObject[] = [];
 
-export function Stage({ wb, sceneKey, className, focusBody, objects = NO_OBJECTS, selectedObjectId = null, onSelectObject, onMoveObject, editing = false, disabled = false, inset, view: wanted, onView, children }: StageProps) {
+export function Stage({ wb, sceneKey, className, focusBody, objects = NO_OBJECTS, selectedObjectId = null, onSelectObject, onMoveObject, editing = false, disabled = false, inset, view: wanted, onView, loading, children }: StageProps) {
   const root = useRef<HTMLDivElement>(null), host = useRef<HTMLDivElement>(null), labels = useRef<HTMLDivElement>(null), engine = useRef<Engine | null>(null);
   const [failure, setFailure] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -88,7 +90,7 @@ export function Stage({ wb, sceneKey, className, focusBody, objects = NO_OBJECTS
       <div ref={host} className="stage-canvas" aria-describedby={editing ? hintId : undefined} />
       <div ref={labels} className="stage-labels" />
       {failure && <div className="stage-failure">{failure}</div>}
-      {!frame && !failure && <div className="stage-failure">No recording is open.</div>}
+      {!frame && !failure && <div className="stage-failure">{loading ? <Loading compact label="Loading the recording…" /> : 'No recording is open.'}</div>}
       <div className="stage-top">
         <Popover label="View" trigger={props => <button type="button" className="chip" {...props}>{view === 'free' ? <Box size={13} /> : <Video size={13} />}{view === 'free' ? 'Free view' : cameraName(view.slice(7))}<ChevronDown size={12} /></button>}>
           {close => <div className="menu">

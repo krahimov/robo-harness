@@ -123,6 +123,8 @@ function useArrows<T extends string>(items: Choice<T>[], value: T, onChange: (ne
 
 export function Tabs<T extends string>({ items, value, onChange, label }: { items: Choice<T>[]; value: T; onChange: (next: T) => void; label: string }) {
   const { root, onKeyDown } = useArrows(items, value, onChange);
+  // On a narrow screen the strip scrolls sideways. Scroll the strip only, never the page.
+  useEffect(() => { const strip = root.current, on = strip?.querySelector<HTMLElement>('[aria-selected=true]'); if (strip && on && strip.scrollWidth > strip.clientWidth) strip.scrollLeft = on.offsetLeft - strip.offsetLeft - (strip.clientWidth - on.offsetWidth) / 2; }, [value]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="tabs" role="tablist" aria-label={label} ref={root} onKeyDown={onKeyDown}>
       {items.map(({ id, label: text, count, icon: Icon, disabled, title }) => <button key={id} type="button" role="tab" data-choice={id} aria-selected={id === value} tabIndex={id === value ? 0 : -1} disabled={disabled} title={title} onClick={() => onChange(id)}>{Icon && <Icon size={14} />}{text}{count !== undefined && <span className="count">{count}</span>}</button>)}

@@ -6,8 +6,10 @@ export type { Runtime } from '../types';
 export type RunKind = 'experiment' | 'comparison' | 'teacher-student' | 'scene' | 'study';
 export type RunCell = { key: string; seed: number | null; status: string; episode_id?: string; evaluation_id?: string };
 export type RunRow = {
-  kind: RunKind; id: string; name: string; status: string; created_at: string; finished_at: string | null; seconds: number | null; seconds_include_queue: boolean; runtime: Runtime | null; error: string | null;
+  kind: RunKind; id: string; name: string; status: string; created_at: string; started_at: string | null; finished_at: string | null; seconds: number | null; seconds_include_queue: boolean; runtime: Runtime | null; error: string | null;
   method: string | null; passes: number | null; resolved: number | null; planned: number | null; ci95: [number, number] | null; cells: RunCell[]; verdict: string | null; parent: { kind: RunKind; id: string } | null; note: string | null;
+  /** A confirm phase of a study that has not ended: the server keeps its verdicts back. */
+  withheld: boolean;
   checks?: { label: string; status: string }[]; arms?: { name: string; experiment_id: string; method: string; passes: number; resolved: number; ci95: [number, number] | null; cells: RunCell[] }[];
 };
 export type TraceInput = { kind: string; id: string; field: string; value: unknown; seed?: number; label?: string };

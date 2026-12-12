@@ -13,10 +13,17 @@ export function bytes(value: number | null | undefined) {
 
 export function duration(seconds: number | null | undefined) {
   if (seconds === null || seconds === undefined) return '—';
-  if (seconds < 60) return `${seconds.toFixed(1)} s`;
-  const minutes = Math.floor(seconds / 60);
-  return minutes < 60 ? `${minutes} min ${String(Math.round(seconds % 60)).padStart(2, '0')} s` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`;
+  if (seconds < 0.1) return 'under 0.1 s';
+  if (seconds < 59.95) return `${seconds.toFixed(1)} s`;
+  const whole = Math.round(seconds), minutes = Math.floor(whole / 60);
+  return minutes < 60 ? `${minutes} min ${String(whole % 60).padStart(2, '0')} s` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`;
 }
+
+/** Server messages can quote a raw float such as 0.16500000000000004. Long decimals are shown to six places. */
+export const tidyNumbers = (text: string) => text.replace(/-?\d+\.\d{7,}(?!\d|e)/g, number => String(+(+number).toFixed(6)));
+
+/** Error text can quote a file on the backend machine. Only its name is shown. */
+export const withoutPaths = (text: string) => text.replace(/\/(?:Users|home|private|tmp|var|opt)\/[^\s'"),:]*\/([^\s'"),:/]+)/g, '…/$1');
 
 export const dateTime = (value: string | null | undefined) => (value ? new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—');
 export const shortId = (value: string | null | undefined, length = 8) => (value ? value.slice(0, length) : '—');

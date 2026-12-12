@@ -103,7 +103,7 @@ code, kbd, pre, .mono { font-family: var(--mono); font-size: 0.93em; font-varian
 .seg.block { display: flex; }
 
 /* Table */
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; position: relative; }
 .table { width: 100%; border-collapse: collapse; font-size: var(--t-md); }
 .table th { text-align: left; font-weight: 500; font-size: var(--t-sm); color: var(--ink-3); padding: 9px var(--s3); border-bottom: 1px solid var(--line); white-space: nowrap; }
 .table th button { color: inherit; font-weight: inherit; display: inline-flex; gap: 4px; align-items: center; }
@@ -237,3 +237,5 @@ button.seed { cursor: pointer; } button.seed:hover { outline: 1px solid var(--in
 
 @media (max-width: 860px) { .list-detail { grid-template-columns: minmax(0, 1fr); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; } }
+
+@media (max-width: 560px) { .card-head { flex-wrap: wrap; } .card-head > .titles { flex-basis: 60%; } .card-head .tools { flex-wrap: wrap; } }

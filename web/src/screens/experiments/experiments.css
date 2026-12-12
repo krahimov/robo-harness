@@ -1,0 +1,15 @@
+.ex-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); } .ex-filters .field { width: 166px; } .ex-filters .search { width: 190px; }
+.ex-list .table { table-layout: fixed; min-width: 960px; } .ex-list .table td { vertical-align: top; }
+.ex-name a { overflow-wrap: anywhere; } :is(.ex-name, .ex-method, .ex-when) p { color: var(--ink-3); font-size: var(--t-sm); line-height: 1.55; } .ex-when .num { white-space: nowrap; font-size: 12.5px; } .ex-when p .num { font-size: inherit; }
+.ex-verdicts { display: flex; flex-direction: column; gap: 4px; }
+.ex-score { display: grid; grid-template-columns: 50px minmax(150px, 1fr) 100px; gap: var(--s3); align-items: center; }
+.ex-count b { font-weight: 400; font-size: 17px; line-height: 1.2; } .ex-count b span { color: var(--ink-3); font-size: 13px; } .ex-count small { display: block; color: var(--ink-3); font-size: 11px; line-height: 1.2; }
+.ex-rate { display: grid; grid-template-columns: minmax(60px, 1fr) 11ch; gap: 10px; align-items: center; white-space: nowrap; }
+.ex-dev { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; }
+.ex-reason { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; } .ex-reason.fail { color: var(--fail); } .ex-reason.warn { color: var(--warn); }
+@media (max-width: 1400px) { .ex-score { grid-template-columns: 44px minmax(120px, 1fr); } .ex-score .seeds { grid-column: 1 / -1; } .ex-list .table :is(th, td):nth-child(2) { width: 178px !important; } .ex-list .table :is(th, td):nth-child(1) { width: 25% !important; } }
+@media (max-width: 760px) {
+  .ex-filters :is(.field, .search) { width: 100%; } .ex-list .table { min-width: 0; } .ex-list thead { display: none; }
+  .ex-list .table tr { display: flex; flex-wrap: wrap; gap: 8px var(--s3); padding: 13px var(--s4); border-bottom: 1px solid var(--line); } .ex-list .table td { padding: 0 !important; border: 0; width: auto !important; }
+  .ex-list .table td:first-child { flex: 1 1 calc(100% - 130px); min-width: 0; order: -2; } .ex-list .table td:nth-child(3) { order: -1; } .ex-list .table td:is(:nth-child(2), :nth-child(4)) { flex: 1 0 100%; } .ex-list .table td:nth-child(5) { flex: 1; } .ex-method { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; } .ex-when { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; }
+}

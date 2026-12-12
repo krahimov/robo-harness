@@ -6,7 +6,7 @@
 import { useMemo } from 'react';
 import type { Artifact, Frame, TaskSpec } from '../types';
 import { useModelLayout, type JointInfo, type ModelLayout } from '../studio/records';
-import { humanize } from '../ui/format';
+import { humanize, tidyNumbers } from '../ui/format';
 import { usePlayback, type Playback } from './usePlayback';
 
 /** The scenes whose gripper pose, grasp state and commanded targets are measured by the studio's own simulators. */
@@ -24,6 +24,12 @@ function trackColors(ids: string[], frame?: Frame): string[] {
 export type ObjectTrack = { id: string; label: string; color: string; points: number[][] };
 export type Outcome = { id: string; status: string; explanation: string; timestamps: number[] };
 export type Check = { id: string; label: string; status: string | null; explanation: string; definition?: string; required: boolean; timestamps: number[] };
+
+/** Some older scenes name two checks alike (`motion_executed` twice). Later ones become `id#2`, as the runner does now, so that neither hides the other. */
+export function distinct<T extends { id: string }>(items: T[]): T[] {
+  const seen = new Set<string>();
+  return items.map(item => { let id = item.id; for (let n = 2; seen.has(id); n++) id = `${item.id}#${n}`; seen.add(id); return id === item.id ? item : { ...item, id }; });
+}
 
 export type Workbench = {
   artifact?: Artifact; artifactId?: string; frame?: Frame; playback: Playback; layout?: ModelLayout;
@@ -50,10 +56,10 @@ export function useWorkbench({ artifact, artifactId, preview, task, outcomes }: 
   const frame = playback.frame ?? preview;
   const cameras = useMemo(() => Object.keys(frame?.cameras ?? {}), [Object.keys(frame?.cameras ?? {}).join()]); // eslint-disable-line react-hooks/exhaustive-deps
   const checks = useMemo<Check[]>(() => {
-    const requirements = spec?.requirements ?? [];
-    const found = new Map((outcomes ?? []).map(outcome => [outcome.id, outcome]));
-    const known = requirements.map(requirement => { const outcome = found.get(requirement.id); found.delete(requirement.id); return { id: requirement.id, label: requirement.label, definition: requirement.definition, required: requirement.required, status: outcome?.status ?? null, explanation: outcome?.explanation ?? '', timestamps: outcome?.timestamps ?? [] }; });
-    return [...known, ...[...found.values()].map(outcome => ({ ...outcome, label: humanize(outcome.id), required: true }))];
+    const requirements = distinct(spec?.requirements ?? []);
+    const found = new Map(distinct(outcomes ?? []).map(outcome => [outcome.id, outcome]));
+    const known = requirements.map(requirement => { const outcome = found.get(requirement.id); found.delete(requirement.id); return { id: requirement.id, label: requirement.label, definition: requirement.definition, required: requirement.required, status: outcome?.status ?? null, explanation: tidyNumbers(outcome?.explanation ?? ''), timestamps: outcome?.timestamps ?? [] }; });
+    return [...known, ...[...found.values()].map(outcome => ({ ...outcome, explanation: tidyNumbers(outcome.explanation), label: humanize(outcome.id.replace(/#(\d+)$/, ' ($1)')), required: true }))];
   }, [spec, outcomes]);
   const zones = useMemo(() => {
     const seen = new Map<string, { id: string; label: string; bounds: number[] }>();

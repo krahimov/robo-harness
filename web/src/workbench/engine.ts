@@ -492,13 +492,15 @@ export function createEngine(host: HTMLElement, labels: HTMLElement, config: () 
     if (!inset || !eye) return;
     const width = inset.canvas.width, height = inset.canvas.height, ratio = renderer.getPixelRatio();
     const context = inset.canvas.getContext('2d');
-    if (!context || width / ratio > canvas.clientWidth || height / ratio > canvas.clientHeight) return;
+    // A small picture cannot hold the inset at full size, so it is drawn smaller there and enlarged when it is copied.
+    const fit = Math.min(1, canvas.width / width, canvas.height / height), w = Math.floor(width * fit), h = Math.floor(height * fit);
+    if (!context || w < 2 || h < 2) return;
     eyeCamera.aspect = width / height; eyeCamera.near = 0; // forces `look` to refresh the projection
     look(eyeCamera, eye);
     // Render into a corner of the main canvas and copy it at once; the full picture is drawn over it right after.
-    renderer.setScissorTest(true); renderer.setScissor(0, 0, width / ratio, height / ratio); renderer.setViewport(0, 0, width / ratio, height / ratio);
+    renderer.setScissorTest(true); renderer.setScissor(0, 0, w / ratio, h / ratio); renderer.setViewport(0, 0, w / ratio, h / ratio);
     renderer.render(scene, eyeCamera);
-    context.drawImage(canvas, 0, canvas.height - height, width, height, 0, 0, width, height);
+    context.drawImage(canvas, 0, canvas.height - h, w, h, 0, 0, width, height);
     renderer.setScissorTest(false); renderer.setViewport(0, 0, canvas.clientWidth, canvas.clientHeight);
   };
 

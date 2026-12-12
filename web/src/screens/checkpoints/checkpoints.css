@@ -1,0 +1,45 @@
+.ck-table small, .ck-rows small, .ck-cases small, .ck-files small { display: block; color: var(--ink-3); font-size: 11.5px; line-height: 1.4; }
+.ck-active { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--s4); padding: 11px var(--s4); } .ck-active h2 { font-size: var(--t-sm); font-weight: 500; color: var(--ink-3); } .ck-active .grow { flex: 1 1 300px; } .ck-active .hint { max-width: 42ch; }
+.ck-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); } .ck-filters .search { width: 240px; } .ck-filters .hint { margin-left: auto; }
+.ck-table { min-width: 960px; } .ck-table thead th { vertical-align: bottom; }
+.ck-table th.ck-held-head { width: 28%; padding-right: 96px; } .ck-held-head .interval-axis { margin: 3px 0 0 52px; min-width: 122px; }
+.ck-run th { padding: 15px var(--s4) 7px; border-bottom: 0; } .ck-run > th > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--s4); } .ck-run > th > div > a { color: var(--ink); font-size: var(--t-md); font-weight: 600; } .ck-run span { font-weight: 400; } .ck-date { margin-left: auto; font-size: 11.5px; }
+.ck-table tbody:not(:last-child) tr:last-child td { border-bottom: 1px solid var(--line); } .ck-table tbody tr:not(:last-child) td { border-bottom-color: transparent; }
+.ck-name .key-dot { margin-right: 9px; } .ck-name .badge { margin-left: 9px; } .ck-name { white-space: nowrap; }
+.ck-held { white-space: nowrap; } .ck-held b { display: inline-block; width: 52px; font-weight: 400; font-size: 14px; } .ck-held b span, .ck-count span { color: var(--ink-3); font-size: 0.82em; } .ck-held .interval { display: inline-block; vertical-align: middle; width: calc(100% - 136px); min-width: 80px; } .ck-held > span:last-child { display: inline-block; width: 84px; padding-left: 10px; font-size: 11.5px; }
+.ck-table td:is(.ck-reads, .ck-data, .ck-serving) { white-space: nowrap; line-height: 1.4; }
+.ck-note { max-width: 110ch; }
+
+.ck-line { display: flex; align-items: stretch; gap: 4px; } .ck-line > li { flex: 1 1 0; min-width: 0; } .ck-line > .ck-arrow { flex: none; align-self: center; color: var(--ink-3); }
+.ck-line > li > :is(a, div) { display: flex; flex-direction: column; height: 100%; padding: 9px 13px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); } .ck-line a:hover { border-color: var(--line-3); background: var(--raised); text-decoration: none; }
+.ck-line > .current > div { border-color: var(--accent-line); background: var(--accent-soft); }
+.ck-line li > * > span:first-child { color: var(--ink-3); font-size: 11.5px; } .ck-line strong { font-weight: 500; overflow-wrap: anywhere; line-height: 1.4; } .ck-line small { color: var(--ink-3); font-size: 11.5px; }
+.ck-word { font-family: var(--sans); font-size: 16px; letter-spacing: -0.01em; line-height: 27px; display: inline-block; }
+.ck-detail { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(330px, 1fr); gap: var(--s4); align-items: start; }
+
+.ck-rows th .interval-axis { margin-top: 3px; } .ck-rows thead th { vertical-align: bottom; } .ck-who { display: flex; gap: 10px; } .ck-who .key-dot { margin-top: 6px; } .ck-who strong { font-weight: 600; } .ck-who .row-link { font-weight: 500; }
+.ck-rows td { vertical-align: top; } .ck-rows td:first-child { white-space: nowrap; } .table td.ck-count { font-size: 15px; } .ck-plan { max-width: 100ch; margin-bottom: 10px; font-size: 12.5px; } .ck-bar { width: 38%; min-width: 130px; } .ck-bar > .num { font-size: 12px; } .ck-bar .unit { margin-left: 0.8em; font-size: 11px; } .ck-rows .seeds { width: 272px; padding-top: 2px; }
+.ck-below { display: flex; flex-direction: column; gap: 8px; padding: var(--s3) var(--s4) var(--s4); border-top: 1px solid var(--line); } .ck-key { display: flex; gap: var(--s4); color: var(--ink-2); font-size: var(--t-sm); } .ck-key span { display: inline-flex; align-items: center; gap: 7px; } .ck-key .seed { width: 11px; height: 11px; border-radius: 3px; }
+.ck-cases { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 0 var(--s6); } .ck-cases li { display: flex; align-items: center; gap: 9px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.ck-train { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 0 var(--s8); align-items: start; }
+
+.ck-obs > div { display: flex; gap: 2px; height: 12px; margin-bottom: 8px; } .ck-obs i { display: block; flex: 1 1 0; border-radius: 2.5px; box-shadow: inset 0 0 0 1px var(--line-3); } .ck-obs i.on, .ck-obs li.on > i { background: var(--student); box-shadow: none; }
+.ck-obs li { display: flex; align-items: baseline; gap: 9px; padding: 3px 0; color: var(--ink-3); font-size: 12.5px; } .ck-obs li > i { flex: none; width: 8px; height: 8px; } .ck-obs li.on { color: var(--ink); } .ck-obs li .small { width: 50px; text-align: right; } .ck-obs .hint { margin-top: 5px; }
+
+.ck-hashes > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: var(--s3); padding: 8px 0; border-bottom: 1px solid var(--line); font-size: var(--t-sm); } .ck-hashes > div:first-child { padding-top: 0; } .ck-hashes dt { color: var(--ink-3); }
+:is(.ck-ok, .ck-bad, .ck-unknown) { display: inline-flex; align-items: center; gap: 6px; font-size: var(--t-sm); } .ck-hashes dd > p { margin-top: 3px; } .ck-hashes dd > :is(.ck-ok, .ck-bad, .ck-unknown) { display: flex; } .ck-ok { color: var(--pass); } .ck-bad { color: var(--fail); } .ck-unknown { color: var(--ink-3); }
+.ck-files li { display: flex; align-items: center; gap: var(--s3); padding: 8px 0; border-bottom: 1px solid var(--line); font-size: var(--t-sm); line-height: 1.4; } .ck-files li.gone { color: var(--ink-3); }
+.ck-id { display: flex; justify-content: space-between; padding-top: 10px; color: var(--ink-3); font-size: var(--t-sm); }
+
+.ck-badges { display: flex; gap: var(--s2); }
+
+@media (max-width: 1480px) { .ck-table :is(th:nth-child(7), .ck-hash) { display: none; } .ck-run th[colspan] { display: table-cell; } .ck-table th.ck-held-head { width: 23%; padding-right: 92px; } .ck-held .interval { min-width: 60px; } .ck-table td:not(:first-child, :last-child), .ck-table thead th:not(:first-child, :last-child, .ck-held-head) { padding-inline: 8px; } .ck-table td.ck-held, .ck-table th.ck-held-head { padding-left: 8px; } .ck-rows .seeds { width: 136px; } }
+@media (max-width: 1150px) { .ck-detail { grid-template-columns: minmax(0, 1fr); } .ck-rows .seeds { width: 272px; } .ck-filters .hint { margin-left: 0; } }
+@media (max-width: 900px) { .ck-line { flex-direction: column; } .ck-arrow svg { rotate: 90deg; } .ck-line > .ck-arrow { margin: -3px 0; } }
+@media (max-width: 720px) {
+  .ck-badges { display: none; } .ck-rows td:first-child { white-space: normal; }
+  .ck-filters .search { width: 100%; } .ck-table { min-width: 0; } .ck-table thead { display: none; } .ck-table tbody { display: block; } .ck-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px var(--s3); padding: 11px var(--s4); border-bottom: 1px solid var(--line); }
+  .ck-table tr :is(td, th) { display: block; padding: 0 !important; border: 0 !important; } .ck-table tr.ck-run { display: block; border: 0; padding-bottom: 2px; } .ck-date { margin-left: 0; }
+  .ck-table .ck-held { grid-column: 1 / -1; grid-row: 2; } .ck-table :is(.ck-dev, .ck-error, .ck-hash) { display: none; } .ck-table .ck-serving { grid-column: 2; grid-row: 1; } .ck-table .ck-data { text-align: right; } .ck-table :is(.ck-reads, .ck-data) { font-size: var(--t-sm); }
+  .ck-rows td:nth-child(3) { min-width: 120px; } .ck-rows.seeds-on { min-width: 560px; }
+}
