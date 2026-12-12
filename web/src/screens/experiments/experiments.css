@@ -4,7 +4,7 @@
 .ex-verdicts { display: flex; flex-direction: column; gap: 4px; }
 .ex-score { display: grid; grid-template-columns: 50px minmax(150px, 1fr) 100px; gap: var(--s3); align-items: center; }
 .ex-count b { font-weight: 400; font-size: 17px; line-height: 1.2; } .ex-count b span { color: var(--ink-3); font-size: 13px; } .ex-count small { display: block; color: var(--ink-3); font-size: 11px; line-height: 1.2; }
-.ex-rate { display: grid; grid-template-columns: minmax(60px, 1fr) 11ch; gap: 10px; align-items: center; white-space: nowrap; }
+.ex-rate { display: grid; grid-template-columns: minmax(60px, 1fr) max-content; gap: 10px; align-items: center; white-space: nowrap; }
 .ex-dev { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; }
 .ex-reason { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; } .ex-reason.fail { color: var(--fail); } .ex-reason.warn { color: var(--warn); }
 @media (max-width: 1400px) { .ex-score { grid-template-columns: 44px minmax(120px, 1fr); } .ex-score .seeds { grid-column: 1 / -1; } .ex-list .table :is(th, td):nth-child(2) { width: 178px !important; } .ex-list .table :is(th, td):nth-child(1) { width: 25% !important; } }

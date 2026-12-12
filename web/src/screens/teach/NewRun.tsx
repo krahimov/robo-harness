@@ -4,11 +4,11 @@ import { Play, Plus, RotateCw } from 'lucide-react';
 import { Badge, Button, Card, Checkbox, Empty, Field, Loading, Notice, Segmented, StatusGlyph, useToast, type Choice } from '../../ui';
 import { humanize } from '../../ui/format';
 import { api, ApiError, type CodeSceneOption, type Scene, type TsPreflight, type TsRandomization, type TsStatus } from '../../types';
-import { useStudio } from '../../studio/store';
-import { to } from '../../shell/router';
+import { useRecords, useStudio } from '../../studio/store';
+import { ifStillHere, to } from '../../shell/router';
 import { SceneCheck } from './SceneCheck';
 import { ScenePicker } from './ScenePicker';
-import { ownChecksFailed, withoutPaths, type Run } from '../../studio/teacher';
+import { ownChecksFailed, servingOf, withoutPaths, type Run } from '../../studio/teacher';
 
 type Source = 'code' | 'fixture';
 /** 'old' = the backend answered 404 for the scene list, so it predates authored-scene runs. */
@@ -25,8 +25,9 @@ const numbers = (values: number[]): Choice<string>[] => values.map(value => ({ i
 const Group = ({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) => <div className="stack tight" style={{ gap: 6 }}><span className="field-label">{label}</span>{children}{hint && <p className="hint">{hint}</p>}</div>;
 const Pick = ({ label, values, value, onChange, hint }: { label: string; values: number[]; value: number; onChange: (next: number) => void; hint?: ReactNode }) => <Group label={label} hint={hint}><Segmented block label={label} items={numbers(values)} value={String(value)} onChange={next => onChange(+next)} /></Group>;
 
-export function NewRun({ status, sceneId: wanted, hidden, onStarted }: { status?: TsStatus; sceneId?: string; hidden: boolean; onStarted: (run: Run) => Promise<void> }) {
+export function NewRun({ status, sceneId: wanted, hidden, onStarted }: { status?: TsStatus; sceneId?: string; hidden: boolean; onStarted: (run: Run, move: (go: () => void) => void) => Promise<void> }) {
   const { setup } = useStudio();
+  const { adapters } = useRecords();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -111,15 +112,18 @@ export function NewRun({ status, sceneId: wanted, hidden, onStarted }: { status?
   const defaultName = source === 'code' ? (scene ? `${scene.name.slice(0, 86)} → Student` : 'Code scene → Student')
     : (planner === 'default' ? 'Default-plan ' : 'Opus 5.5 ') + (preset === 'pen-into-open-pouch' ? 'Franka Contact Pen -> Student' : 'Wide-Workspace Policy Improvement');
   const name = (source === 'code' ? codeName : fixtureName) ?? defaultName;
-  const claudeMissing = planner === 'claude' && !!status && !claude;
+  const claudeMissing = planner === 'claude' && !claude;
+  const notConnected = !status ? 'The planner status is not known yet.' : 'Claude Code is not connected.';
+  const orDefault = !status ? 'The planner status is not known yet. Wait, or choose the default plan.' : 'Claude Code is not connected: choose the default plan, or sign in on the backend machine.';
   const reason = source === 'code'
     ? !scene ? 'Pick a scene first.' : range.error ? 'Fix the ranges first.' : checking ? 'Waiting for the scene check.' : check.phase === 'error' ? 'The scene check did not finish.' : !eligible ? 'The scene check found a blocker.'
-      : claudeMissing ? 'Claude Code is not connected: choose the default plan, or sign in on the backend machine.' : !name.trim() ? 'Enter a run name.' : ''
-    : claudeMissing ? (backend === 'ready' ? 'Claude Code is not connected: choose the default plan, or sign in on the backend machine.' : 'Claude Code is not connected.') : !name.trim() ? 'Enter a run name.' : '';
-  const disabled = busy || backend === 'checking' || !!reason || (planner === 'claude' && !claude);
+      : claudeMissing ? orDefault : !name.trim() ? 'Enter a run name.' : ''
+    : claudeMissing ? (backend === 'ready' ? orDefault : notConnected) : !name.trim() ? 'Enter a run name.' : '';
+  const disabled = busy || backend === 'checking' || !!reason;
 
   async function start() {
     setBusy(true); setError('');
+    const move = ifStillHere();
     try {
       let created: Run;
       if (source === 'code') {
@@ -141,7 +145,7 @@ export function NewRun({ status, sceneId: wanted, hidden, onStarted }: { status?
         created = await api<Run>('/teacher-student/runs', backend === 'ready' ? { ...body, planner } : body);
         toast(planner === 'default' ? 'Run started with the default plan (no LLM).' : 'Run started with Claude Opus 5.5 (high effort).');
       }
-      await onStarted(created);
+      await onStarted(created, move);
     } catch (problem) { setError((problem as Error).message); } finally { setBusy(false); }
   }
   async function addExample(key: string) {
@@ -234,7 +238,7 @@ export function NewRun({ status, sceneId: wanted, hidden, onStarted }: { status?
           </> : <>
             <p>{planner === 'default' ? 'A fixed default plan (no LLM) lays out' : 'Claude Opus 5.5 inspects development failures (never the held-out seeds) and designs'} physics-verified demonstration curricula. The studio trains an action-chunking neural student on them and serves it over <code>robot-harness-v2</code>.</p>
             <p>The student reads privileged simulator state, not camera images. Trained policies are marked <code>paradigm: fine-tuned</code> and kept separate from fixed-weight in-context learning.</p>
-            <p className="hint">{status?.active_policy ? <>Served now as Policy v2: <a href={to('checkpoints', status.active_policy.policy_id)}>{status.active_policy.name}</a>.</> : 'No checkpoint is served as Policy v2 now.'}</p>
+            <p className="hint">{status?.active_policy ? <>{servingOf({ ...status.active_policy, active: true }, adapters).kind === 'serving' ? 'Served now as Policy v2' : 'Chosen for Policy v2, not being served'}: <a href={to('checkpoints', status.active_policy.policy_id)}>{status.active_policy.name}</a>.</> : 'No checkpoint is chosen for Policy v2 now.'}</p>
           </>}
         </div></Card>
       </div>

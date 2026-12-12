@@ -29,6 +29,8 @@ type Side = 'checks' | 'values' | 'objects' | 'settings';
 export default function BuildScreen() {
   const s = useSceneStudio();
   const [source, setSource] = useState(false);
+  /** Unsaved changes to the open scene's program. Kept here, so looking at the recording does not drop them. */
+  const [draft, setDraft] = useState<{ sceneId: string; text: string }>();
   const [side, setSide] = useState<Side>('checks');
   /** On a narrow window the conversation and the scene take turns. */
   const [pane, setPane] = useState<'talk' | 'scene'>('talk');
@@ -53,7 +55,7 @@ export default function BuildScreen() {
   useEffect(() => { if (s.artifact && s.artifact.frames.length > 1 && !s.editing && !matchMedia('(prefers-reduced-motion: reduce)').matches) playback.toggle(); }, [s.artifact]); // eslint-disable-line react-hooks/exhaustive-deps
   // Objects are edited on the first frame. Moving through the recording leaves the editor.
   useEffect(() => { if (editing && (playback.index > 0 || playback.playing)) s.setEditing(false); }, [editing, playback.index, playback.playing]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (!s.loading && !s.current) setSide('settings'); else if (s.running) setSide('checks'); }, [s.loading, s.current?.id, s.running]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!s.loading && !s.current) setSide('settings'); else if (s.running && s.current?.source !== 'manual') setSide('checks'); }, [s.loading, s.current?.id, s.running]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const startEditing = () => { setSource(false); playback.seek(0); s.setEditing(true); setSide('objects'); setPane('scene'); };
   const choose = (next: Mode) => { setPane('scene'); if (next === 'edit') startEditing(); else { setSource(next === 'source'); if (next === 'recording') s.setEditing(false); } };
@@ -93,7 +95,7 @@ export default function BuildScreen() {
           <Composer studio={s} input={request} onCamera={takePhoto} onSettings={() => { setSide('settings'); setPane('scene'); }} />
         </section>
         <section className="bl-main" aria-label={mode === 'source' ? 'Scene source' : 'Scene recording'}>
-          {source && <SourcePane studio={s} onRan={() => setSource(false)} />}
+          {source && <SourcePane studio={s} draft={draft && draft.sceneId === scene?.id ? draft.text : undefined} onDraft={text => setDraft(text === undefined || !scene ? undefined : { sceneId: scene.id, text })} onRan={() => setSource(false)} />}
           {/* The picture stays mounted behind the source, so it keeps its camera and its WebGL context. */}
           <div className="bl-picture" hidden={source}>
             <Stage wb={wb} sceneKey={scene?.root_id ?? scene?.id} objects={s.objects} selectedObjectId={s.selectedId} onSelectObject={s.setSelectedId} onMoveObject={(id, position) => void s.editObject(id, { position })} editing={editing} disabled={s.blocked} focusBody={body} view={view} onView={setView} inset={{ canvas: side === 'values' && !editing ? inset : null, camera: shown }}><StageCover studio={s} onEditRequest={editRequest} /></Stage>

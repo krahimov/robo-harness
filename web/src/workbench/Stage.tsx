@@ -87,11 +87,11 @@ export function Stage({ wb, sceneKey, className, focusBody, objects = NO_OBJECTS
 
   return (
     <div ref={root} className={cx('stage', editing && 'editing', dragging && 'dragging', className)}>
-      <div ref={host} className="stage-canvas" aria-describedby={editing ? hintId : undefined} />
+      <div ref={host} className="stage-canvas" inert={!frame} aria-describedby={editing ? hintId : undefined} />
       <div ref={labels} className="stage-labels" />
       {failure && <div className="stage-failure">{failure}</div>}
       {!frame && !failure && <div className="stage-failure">{loading ? <Loading compact label="Loading the recording…" /> : 'No recording is open.'}</div>}
-      <div className="stage-top">
+      <div className="stage-top" inert={!frame}>
         <Popover label="View" trigger={props => <button type="button" className="chip" {...props}>{view === 'free' ? <Box size={13} /> : <Video size={13} />}{view === 'free' ? 'Free view' : cameraName(view.slice(7))}<ChevronDown size={12} /></button>}>
           {close => <div className="menu">
             {([['home', 'Three-quarter'], ['top', 'Top'], ['front', 'Front'], ['side', 'Side']] as [Preset, string][]).map(([id, label]) => <button type="button" key={id} onClick={() => { preset(id); close(); }}><Box size={14} />{label}</button>)}
@@ -119,7 +119,7 @@ export function Stage({ wb, sceneKey, className, focusBody, objects = NO_OBJECTS
         </Popover>
         <span className="stage-kind">{embodimentName(frame?.embodiment)}</span>
       </div>
-      <div className="stage-tools">
+      <div className="stage-tools" inert={!frame}>
         <IconButton size="sm" icon={Plus} label="Zoom in" disabled={view !== 'free'} onClick={() => engine.current?.zoom(0.8)} />
         <IconButton size="sm" icon={Minus} label="Zoom out" disabled={view !== 'free'} onClick={() => engine.current?.zoom(1.25)} />
         <IconButton size="sm" icon={RotateCcw} label="Reset view" onClick={() => preset('home')} />

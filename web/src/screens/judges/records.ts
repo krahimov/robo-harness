@@ -77,10 +77,16 @@ export function useRequirementNames(tasks: TaskSpec[]) {
 
 // --- Cases to review ----------------------------------------------------------------------------------------------
 
+/** The label that counts for each requirement: the one saved last. The same evaluation can be labelled in another window. */
+export function latestLabels(...lists: HumanLabel[][]): HumanLabel[] {
+  const latest = new Map<string, HumanLabel>();
+  for (const label of lists.flat()) if ((label.created_at ?? '') >= (latest.get(label.id)?.created_at ?? '')) latest.set(label.id, label);
+  return [...latest.values()];
+}
 export type Case = { item: ReviewItem; group: string; split?: string };
 export function casesOf(lab: Lab, saved: Record<string, ReviewItem>): Case[] {
   if (!lab.queue.value || !lab.samples.value) return []; // half a list would number the cases wrongly
-  const current = (item: ReviewItem) => saved[item.evaluation.id] ?? item;
+  const current = (item: ReviewItem) => { const mine = saved[item.evaluation.id]; return mine ? { ...item, labels: latestLabels(item.labels, mine.labels) } : item; };
   const frozen: Case[] = (lab.samples.value ?? []).flatMap(sample => Object.entries(sample.metrics).flatMap(([split, part]) => part.evaluation_ids.flatMap(id => {
     const item = sample.items.find(entry => entry.evaluation.id === id);
     return item ? [{ item: current(item), group: `Frozen sample ${sample.id.slice(0, 6)}, ${split}`, split }] : [];

@@ -1,20 +1,21 @@
 /** Set up a comparison. The right side shows what would run, and why it cannot yet. */
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { GitCompareArrows, Plus, X } from 'lucide-react';
 import { Button, Card, Field, IconButton, KeyValues, Loading, Notice, useToast } from '../../ui';
 import { SeedGrid } from '../../ui/charts';
-import { embodimentName, plural } from '../../ui/format';
+import { adapterName, embodimentName, plural } from '../../ui/format';
 import { api, type Demo, type Scene } from '../../types';
 import { useLoad } from '../../studio/records';
+import { HIGHEST_SEED, useUnusedSeed } from '../../studio/seeds';
 import { judgeOf, MAX_CONTEXT, useRecords, useStudio } from '../../studio/store';
 import { AuthorDemoDialog } from '../../dialogs/AuthorDemoDialog';
 import { Page } from '../../shell/Page';
-import { go, to } from '../../shell/router';
+import { go, ifStillHere, to } from '../../shell/router';
 import { centimetres, changes, seedSpan, usesCompiler, whoIs, type Comparison, type Setting, type Strategy } from '../../studio/comparisons';
 import { ChangeNote } from './parts';
 
 type Draft = Setting & { key: number };
-const MAX_CONDITIONS = 5, MAX_ATTEMPTS = 24, MAX_STEPS = 1200, MAX_VARIATION = 0.15, HIGHEST_SEED = 2147483500;
+const MAX_CONDITIONS = 5, MAX_ATTEMPTS = 24, MAX_STEPS = 1200, MAX_VARIATION = 0.15;
 const robotOf = (scene: Scene) => scene.embodiment || 'cartesian-gripper-v1';
 const whole = (value: number, low: number, high: number) => Number.isInteger(value) && value >= low && value <= high;
 const stepsFor = (demos: Demo[]) => Math.min(MAX_STEPS, Math.max(180, ...demos.map(demo => demo.frames - 1)));
@@ -49,8 +50,7 @@ function Form({ repeat, problem }: { repeat?: Comparison; problem?: string }) {
     const ids = [...new Set([...setup.demoIds, ...usable.map(demo => demo.id)])].filter(id => usable.some(demo => demo.id === id));
     return [{ key: 0, name: 'One demonstration', adapter: 'replay', context_strategy: 'uniform', demo_ids: ids.slice(0, 1) }, { key: 1, name: 'Several demonstrations', adapter: 'replay', context_strategy: 'uniform', demo_ids: ids.slice(0, 3) }];
   });
-  // The first round thousand above every seed this studio has recorded with, so the starts are new.
-  const unused = useMemo(() => (Math.floor(Math.max(0, ...[...data.demos.map(demo => demo.scene.seed), ...data.experiments.map(run => run.scene.seed + run.episodes)].filter(seed => seed < HIGHEST_SEED - 10_000)) / 1000) + 1) * 1000, [data]);
+  const unused = useUnusedSeed();
   const [chosenSeed, setSeed] = useState<number>();
   const seed = chosenSeed ?? unused;
 
@@ -94,12 +94,13 @@ function Form({ repeat, problem }: { repeat?: Comparison; problem?: string }) {
 
   const start = async () => {
     const queued = await perform(async () => {
+      const still = ifStillHere();
       const made = await api<Comparison>('/comparisons', {
         name: name.trim(), adapter: items[0].adapter, judge_id: judgeId, scene: { ...base, seed, variation }, episodes: attempts, horizon_steps: steps, task_id: taskId || null, instructions,
         conditions: items.map(({ key: _, ...item }) => ({ ...item, name: item.name.trim() })),
       });
       toast('Comparison queued. Every condition runs on the same seeds.');
-      go('compare', made.id);
+      still(() => go('compare', made.id));
       await refresh(); void refreshSystem();
     });
     // The refusal is shown at the top of the page.
@@ -129,7 +130,7 @@ function Form({ repeat, problem }: { repeat?: Comparison; problem?: string }) {
                 <fieldset key={item.key}>
                   <legend className="sr-only">Condition {index + 1}</legend>
                   <div className="row"><i className={'key-dot tone-' + whoIs(item.adapter)} /><input className="input" aria-label={`Name of condition ${index + 1}`} maxLength={60} value={item.name} onChange={event => edit(item.key, { name: event.target.value })} />{items.length > 2 && <IconButton icon={X} label={`Remove condition ${index + 1}`} onClick={() => setItems(list => list.filter(other => other.key !== item.key))} />}</div>
-                  <Field label="Adapter" hint={model?.description}><select value={item.adapter} onChange={event => edit(item.key, { adapter: event.target.value, context_strategy: usesCompiler(event.target.value) ? item.context_strategy : 'uniform', ...(event.target.value === 'icrt' && { demo_ids: item.demo_ids.slice(0, 4) }) })}>{models.map(model => <option key={model.id} value={model.id} disabled={!model.ready}>{model.name}{!model.ready && ' (not connected)'}</option>)}</select></Field>
+                  <Field label="Adapter" hint={model?.description}><select value={item.adapter} onChange={event => edit(item.key, { adapter: event.target.value, context_strategy: usesCompiler(event.target.value) ? item.context_strategy : 'uniform', ...(event.target.value === 'icrt' && { demo_ids: item.demo_ids.slice(0, 4) }) })}>{models.map(model => <option key={model.id} value={model.id} disabled={!model.ready}>{model.id === 'replay' ? adapterName(model.id) : model.name}{!model.ready && ' (not connected)'}</option>)}</select></Field>
                   {usesCompiler(item.adapter) && <Field label="Context compiler"><select value={item.context_strategy} onChange={event => edit(item.key, { context_strategy: event.target.value as Strategy })}><option value="uniform">Uniform frame sampling</option><option value="contact_aware">Contact-aware keyframes</option></select></Field>}
                   <div className="cc-pick" role="group" aria-label={`Demonstrations in context of condition ${index + 1}`}>
                     <span className="field-label">Demonstrations in context<span className="num">{item.demo_ids.length} of {limit}</span></span>

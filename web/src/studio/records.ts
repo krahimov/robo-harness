@@ -1,10 +1,11 @@
 /** Shapes of the run history, trace, system and layout endpoints, and hooks that load them. */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type Episode, type Runtime } from '../types';
 
 export type { Runtime } from '../types';
 export type RunKind = 'experiment' | 'comparison' | 'teacher-student' | 'scene' | 'study';
-export type RunCell = { key: string; seed: number | null; status: string; episode_id?: string; evaluation_id?: string };
+/** `phase` is set for runs that first develop a program: only their `holdout` cells are results. */
+export type RunCell = { phase?: string; eligible?: boolean | null; key: string; seed: number | null; status: string; episode_id?: string; evaluation_id?: string };
 export type RunRow = {
   kind: RunKind; id: string; name: string; status: string; created_at: string; started_at: string | null; finished_at: string | null; seconds: number | null; seconds_include_queue: boolean; runtime: Runtime | null; error: string | null;
   method: string | null; passes: number | null; resolved: number | null; planned: number | null; ci95: [number, number] | null; cells: RunCell[]; verdict: string | null; parent: { kind: RunKind; id: string } | null; note: string | null;
@@ -30,20 +31,24 @@ export type SystemInfo = {
 export type JointInfo = { name: string; type: 'free' | 'ball' | 'slide' | 'hinge'; unit: 'rad' | 'm' | null; qpos: number; size: number; range: [number, number] | null; body: string };
 export type ModelLayout = { available: false; reason: string } | { available: true; nq: number; bodies: number; joints: JointInfo[]; geoms: Record<string, { body: string; role: 'mechanism' | 'object' | 'static' }> };
 
-/** Load a path when it changes. Keeps the last value while the same path is loaded again. */
+/** Load a path when it changes. Keeps the last value while the same path is loaded again.
+ *  `poll` reads again unless an answer is still on its way: on a busy machine a timer would otherwise abort every read. */
 export function useLoad<T>(path: string | null) {
   const [state, setState] = useState<{ path: string | null; value?: T; error?: string }>({ path });
   const [turn, setTurn] = useState(0);
+  const busy = useRef(false);
   useEffect(() => {
     if (!path) { setState({ path }); return; }
     const controller = new AbortController();
+    busy.current = true;
     setState(current => (current.path === path ? current : { path }));
-    api<T>(path, undefined, controller.signal).then(value => setState({ path, value })).catch(problem => { if (!controller.signal.aborted) setState({ path, error: (problem as Error).message }); });
-    return () => controller.abort();
+    api<T>(path, undefined, controller.signal).then(value => setState({ path, value })).catch(problem => { if (!controller.signal.aborted) setState({ path, error: (problem as Error).message }); }).finally(() => { if (!controller.signal.aborted) busy.current = false; });
+    return () => { controller.abort(); busy.current = false; };
   }, [path, turn]);
   const reload = useCallback(() => setTurn(value => value + 1), []);
+  const poll = useCallback(() => { if (!busy.current) reload(); }, [reload]);
   const current = state.path === path;
-  return { value: current ? state.value : undefined, error: current ? state.error : undefined, loading: !!path && (!current || (!state.value && !state.error)), reload };
+  return { value: current ? state.value : undefined, error: current ? state.error : undefined, loading: !!path && (!current || (!state.value && !state.error)), reload, poll };
 }
 
 const layouts = new Map<string, ModelLayout>();

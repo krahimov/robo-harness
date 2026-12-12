@@ -17,14 +17,14 @@ export default function RunsScreen() {
   // Follow the job lanes: read the list again while something runs, and once more when it ends.
   const working = !!system?.lanes.some(lane => lane.running.length || lane.waiting.length);
   const worked = useRef(false);
-  const { reload } = runs;
+  const { reload, poll } = runs;
   useEffect(() => {
     if (!working) { if (worked.current) reload(); worked.current = false; return; }
     worked.current = true;
     reload();
-    const timer = setInterval(() => { if (!document.hidden) reload(); }, 5000);
+    const timer = setInterval(() => { if (!document.hidden) poll(); }, 5000);
     return () => clearInterval(timer);
-  }, [working, reload]);
+  }, [working, reload, poll]);
 
   return kind && id ? <Trace key={kind + id} kind={kind} id={id} runs={runs.value} /> : <History runs={runs} filter={filter} onFilter={setFilter} place={place} />;
 }

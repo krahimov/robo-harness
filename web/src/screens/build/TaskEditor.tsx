@@ -18,7 +18,7 @@ export function TaskEditor({ task, onClose, onSave }: { task: TaskSpec; onClose:
     try { onSave(await api<TaskSpec>('/tasks', { name, description, requirements: parse(requirements, 'Outcome checks'), operations: parse(operations, 'Teacher operations'), parent_id: task.id })); } catch (reason) { setProblem((reason as Error).message); setSaving(false); }
   }
   return (
-    <Dialog wide title="New task version" sub="You own these success criteria. The scene author and the judge cannot edit them. Existing recordings keep the previous version." onClose={() => { if (!saving) onClose(); }} onSubmit={() => void save()}
+    <Dialog wide keepOpen title="New task version" sub="You own these success criteria. The scene author and the judge cannot edit them. Existing recordings keep the previous version." onClose={() => { if (!saving) onClose(); }} onSubmit={() => void save()}
       footer={<><Button disabled={saving} onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" icon={Save} busy={saving} disabled={!name.trim() || !description.trim()}>Save task version</Button></>}>
       {problem && <Notice tone="fail">{problem}</Notice>}
       <Field label="Task name"><input value={name} maxLength={100} disabled={saving} onChange={event => setName(event.target.value)} /></Field>

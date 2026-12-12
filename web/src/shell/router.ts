@@ -21,6 +21,8 @@ export const useRoute = () => useSyncExternalStore(listener => { listeners.add(l
 /** Address of a screen or a record on it, for links: `href={to('runs', 'experiment', id)}`. */
 export const to = (screen: ScreenId, ...parts: string[]) => '#/' + [screen, ...parts].map(encodeURIComponent).join('/');
 export function go(screen: ScreenId, ...parts: string[]) { const next = to(screen, ...parts); if (location.hash !== next) location.hash = next; }
+/** Take the address now; the returned function moves only if the reader is still there when the work is done. */
+export function ifStillHere() { const at = location.hash; return (move: () => void) => { if (location.hash === at) move(); }; }
 /** Change the address without adding a step to the history, for a selection made by the screen itself. */
 export function swap(screen: ScreenId, ...parts: string[]) {
   const next = to(screen, ...parts);

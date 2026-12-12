@@ -13,7 +13,7 @@ export const OUTCOMES: { id: Outcome; label: string; tone: Tone }[] = [
   { id: 'active', label: 'Not finished', tone: 'run' },
 ];
 /** A study also waits for a person between its phases; that is `open`. */
-const STATES: Record<string, Outcome> = { queued: 'active', running: 'active', open: 'active', interrupted: 'stopped', cancelled: 'stopped', stopped: 'stopped', inconclusive: 'stopped', failed: 'failed', error: 'failed', altered: 'failed' };
+const STATES: Record<string, Outcome> = { queued: 'active', running: 'active', open: 'active', interrupted: 'stopped', cancelled: 'stopped', stopped: 'stopped', inconclusive: 'stopped', failed: 'failed', blocked: 'failed', error: 'failed', altered: 'failed' };
 export const isWorking = (run: RunRow) => run.status === 'queued' || run.status === 'running';
 export function outcomeOf(run: RunRow): Outcome {
   if (STATES[run.status]) return STATES[run.status];
@@ -21,7 +21,7 @@ export function outcomeOf(run: RunRow): Outcome {
 }
 export function outcomeLabel(run: RunRow) {
   const outcome = outcomeOf(run);
-  if (outcome === 'stopped' || outcome === 'active' || run.kind === 'study') return humanize(run.status);
+  if (outcome === 'stopped' || outcome === 'active' || run.kind === 'study' || run.status === 'blocked') return humanize(run.status);
   if (outcome === 'completed' && run.kind === 'scene') return run.verdict ? 'Checks passed' : 'Ready, not checked';
   return OUTCOMES.find(item => item.id === outcome)!.label;
 }

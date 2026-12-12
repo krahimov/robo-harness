@@ -14,11 +14,11 @@ export type Condition = Setting & {
 };
 export type Comparison = {
   id: string; name: string; status: string; created_at: string; seeds: number[]; episodes: number; horizon_steps: number; instructions: string; judge_id: string; task_id: string | null; scene: Scene;
-  conditions: Condition[]; note?: string; error?: string; runtime?: Runtime | null; study_id?: string; study_phase?: string;
+  conditions: Condition[]; note?: string; error?: string; withheld?: boolean; runtime?: Runtime | null; study_id?: string; study_phase?: string;
 };
 
-/** A study does not show the verdicts of its confirm phase before every attempt has finished. Neither does this screen. */
-export const isWithheld = (item: Pick<Comparison, 'status' | 'study_phase'>) => item.study_phase === 'confirm' && item.status === 'running';
+/** The server sends no verdict of a confirm phase before every attempt has finished. */
+export const isWithheld = (item: Pick<Comparison, 'withheld'>) => !!item.withheld;
 export const WITHHELD = 'This is the confirm phase of a study. Its verdicts stay hidden until every attempt has finished.';
 
 /** Only these two adapters compile demonstrations into a context; the others ignore the compiler setting. */
@@ -46,15 +46,15 @@ export const centimetres = (metres: number) => `±${+(metres * 100).toFixed(1)}`
 
 /** One comparison, read again while it runs. A failed read keeps what was already shown. */
 export function useComparison(id: string) {
-  const { value, error, reload } = useLoad<Comparison>('/comparisons/' + encodeURIComponent(id));
+  const { value, error, reload, poll } = useLoad<Comparison>('/comparisons/' + encodeURIComponent(id));
   const last = useRef<Comparison>(undefined);
   if (value) last.current = value;
   const shown = value ?? (last.current?.id === id ? last.current : undefined);
   const running = shown?.status === 'running';
   useEffect(() => {
     if (!running) return;
-    const timer = setInterval(() => { if (!document.hidden) reload(); }, 1200);
+    const timer = setInterval(() => { if (!document.hidden) poll(); }, 1200);
     return () => clearInterval(timer);
-  }, [running, reload]);
+  }, [running, poll]);
   return { value: shown, error, reload };
 }

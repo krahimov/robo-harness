@@ -1,5 +1,5 @@
 /** ⌘K: jump to any screen, scene, run, checkpoint or judge by name. */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
 import { StatusBadge, cx } from '../ui';
 import { dateTime } from '../ui/format';
@@ -17,7 +17,7 @@ export function CommandMenu({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('');
   const [at, setAt] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { const element = dialog.current!; element.showModal(); return () => element.close(); }, []);
+  useLayoutEffect(() => { const element = dialog.current!; element.showModal(); return () => element.close(); }, []);
   const entries = useMemo<Entry[]>(() => [
     ...NAV.flatMap(group => group.items.map(item => ({ key: 'go-' + item.id, label: item.label, group: group.area, href: to(item.id) }))),
     ...data.demos.map(demo => ({ key: demo.id, label: demo.name, group: 'Demonstration', href: to('demonstrations', demo.id), meta: dateTime(demo.created_at) })),

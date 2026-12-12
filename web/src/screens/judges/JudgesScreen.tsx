@@ -8,14 +8,14 @@ import { useRecords, useStudio } from '../../studio/store';
 import { JudgeDialog } from '../../dialogs/JudgeDialog';
 import { TaskSpecDialog } from '../../dialogs/TaskSpecDialog';
 import { Page } from '../../shell/Page';
-import { go, swap, to, useRoute } from '../../shell/router';
+import { go, ifStillHere, swap, to, useRoute } from '../../shell/router';
 import { CalibrationTab } from './CalibrationTab';
 import { JudgeList, Rules } from './JudgeList';
 import { Overview } from './Overview';
 import { Proposals } from './Proposals';
 import { CaseList, Review, type Draft } from './Review';
 import { Samples } from './Samples';
-import { casesOf, familiesOf, kindName, useLab, useRequirementNames, type FrozenSample, type HumanLabel, type JudgeRecord, type Proposal, type ReviewItem } from './records';
+import { casesOf, familiesOf, kindName, latestLabels, useLab, useRequirementNames, type FrozenSample, type HumanLabel, type JudgeRecord, type Proposal, type ReviewItem } from './records';
 import './judges.css';
 
 type TabId = 'overview' | 'calibration' | 'review' | 'samples' | 'proposals';
@@ -26,7 +26,7 @@ const useCompact = () => useSyncExternalStore(notify => { compact.addEventListen
 export default function JudgesScreen() {
   const { judges: records, tasks = [] } = useRecords();
   const judges = records as JudgeRecord[];
-  const { setup, change, perform, refresh } = useStudio();
+  const { setup, change, perform, refresh, setError } = useStudio();
   const toast = useToast();
   const narrow = useCompact();
   const { parts: [id, wantedTab, caseId] } = useRoute();
@@ -56,20 +56,21 @@ export default function JudgesScreen() {
   const detail = useRef<HTMLDivElement>(null);
   useEffect(() => { detail.current?.closest('.page-scroll')?.scrollTo(0, 0); }, [tab, narrow, judge?.id]);
 
-  // The page shows a failure at its top, which may be scrolled away from the button that caused it.
-  const act = async (name: string, action: () => Promise<void>) => { setWorking(name); await perform(async () => { try { await action(); } catch (problem) { toast((problem as Error).message, 'fail'); throw problem; } }); setWorking(''); };
+  // The page shows a failure at its top, which may be scrolled away from the button that caused it. The shared busy flag is
+  // not used: drafting a rubric takes a minute, and the other screens stay usable meanwhile.
+  const act = async (name: string, action: () => Promise<void>) => { setWorking(name); setError(''); try { await action(); } catch (problem) { setError((problem as Error).message); toast((problem as Error).message, 'fail'); } finally { setWorking(''); } };
   const showTask = useCallback(() => perform(async () => { const next = await api<{ task: TaskSpec }>('/scene/preview' + (setup.taskId ? '?task_id=' + encodeURIComponent(setup.taskId) : ''), setup.scene); setTask(next.task); }), [perform, setup.taskId, setup.scene]);
   const saveLabels = (item: ReviewItem, outcomes: HumanLabel[]) => act('labels', async () => {
-    const key = item.evaluation.id;
-    await api(`/evaluations/${key}/labels`, { outcomes: outcomes.map(({ id, status, note }) => ({ id, status, note })) });
-    setSaved(current => ({ ...current, [key]: { ...item, labels: [...item.labels.filter(label => !outcomes.some(next => next.id === label.id)), ...outcomes] } }));
+    const key = item.evaluation.id, still = ifStillHere();
+    const { created_at } = await api<{ created_at: string }>(`/evaluations/${key}/labels`, { outcomes: outcomes.map(({ id, status, note }) => ({ id, status, note })) });
+    setSaved(current => ({ ...current, [key]: { ...item, labels: latestLabels(item.labels, outcomes.map(outcome => ({ ...outcome, created_at }))) } }));
     setLabels(current => { const { [key]: _, ...rest } = current; return rest; });
-    if (judge) swap('judges', judge.id, 'review', key);
+    if (judge) still(() => swap('judges', judge.id, 'review', key));
     reload();
   });
   const freeze = () => act('freeze', async () => { const sample = await api<FrozenSample>(`/judges/${judge!.id}/calibration-sets`, {}); reload(); toast(`Froze ${plural(sample.items.length, 'case')} for review.`); });
   const propose = () => act('propose', async () => { const next = await api<Proposal>(`/judges/${judge!.id}/rubric-proposals`, {}); reload(); setProposalId(next.id); toast('Rubric draft saved. Read the changes before accepting it.'); });
-  const accept = (proposal: Proposal, rubric: string) => act('accept', async () => { const next = await api<JudgeRecord>(`/rubric-proposals/${proposal.id}/accept`, { rubric }); await refresh(); reload(); go('judges', next.id); toast(`Saved ${next.name} v${next.version}. Run fresh evaluations to measure its agreement.`); });
+  const accept = (proposal: Proposal, rubric: string) => act('accept', async () => { const still = ifStillHere(); const next = await api<JudgeRecord>(`/rubric-proposals/${proposal.id}/accept`, { rubric }); await refresh(); reload(); still(() => go('judges', next.id)); toast(`Saved ${next.name} v${next.version}. Run fresh evaluations to measure its agreement.`); });
   const newJudge = () => setEditing({ name: 'New evaluator', kind: 'vlm', rubric: judges[0]?.rubric ?? '', tools: ['inspect_state', 'replay_frames'], require_review: true });
 
   const tabs: Choice<TabId>[] = [

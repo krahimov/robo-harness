@@ -58,5 +58,4 @@ export const DECISIONS: Record<Decision, [Tone, string]> = { better: ['pass', 'B
 
 /** Replay keeps its colour everywhere. Other adapters have no fixed colour in the studio. */
 export const whoIs = (adapter: string) => (adapter === 'replay' ? 'replay' as const : 'neutral' as const);
-export const seedSpan = (seeds: number[]) => (seeds.length > 1 ? `${seeds[0]}–${seeds[seeds.length - 1]}` : String(seeds[0]));
 export const pValue = (value: number) => (value < 0.001 ? '< 0.001' : value.toFixed(3));

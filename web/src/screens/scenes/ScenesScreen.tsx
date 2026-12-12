@@ -15,8 +15,8 @@ import './scenes.css';
 
 const compact = matchMedia('(max-width: 860px)');
 const useCompact = () => useSyncExternalStore(notify => { compact.addEventListener('change', notify); return () => compact.removeEventListener('change', notify); }, () => compact.matches);
-const STATUS: [string, string][] = [['ready', 'Ready'], ['failed', 'Not generated'], ['interrupted', 'Interrupted'], ['cancelled', 'Cancelled'], ['running', 'Running'], ['queued', 'Queued'], ['draft', 'Drafts']];
-const VERDICTS: [Filters['verdict'], string][] = [['pass', 'Every check passed'], ['fail', 'A check failed'], ['review', 'Needs review'], ['none', 'Not checked']];
+const STATUS: [string, string][] = [['ready', 'Ready'], ['failed', 'Failed'], ['interrupted', 'Interrupted'], ['cancelled', 'Cancelled'], ['running', 'Building'], ['queued', 'Queued'], ['draft', 'Drafts']];
+const VERDICTS: [Filters['verdict'], string][] = [['pass', 'Checks passed'], ['fail', 'Checks failed'], ['review', 'Checks need review'], ['none', 'Not checked']];
 
 export default function ScenesScreen() {
   const { parts: [openId] } = useRoute();
@@ -37,8 +37,8 @@ export default function ScenesScreen() {
 
   // A scene that is being written changes on the server. The whole list is large, so it is read again only while one is open.
   const working = rows.some(row => isOpen(row.status));
-  const { reload } = scenes;
-  useEffect(() => { if (!working) return; const timer = setInterval(() => { if (!document.hidden) reload(); }, 6000); return () => clearInterval(timer); }, [working, reload]);
+  const { poll } = scenes;
+  useEffect(() => { if (!working) return; const timer = setInterval(() => { if (!document.hidden) poll(); }, 6000); return () => clearInterval(timer); }, [working, poll]);
 
   const open = rows.find(row => row.id === openId);
   const family = useMemo(() => (open ? rows.filter(row => row.root === open.root).sort((a, b) => a.revision - b.revision) : []), [rows, open]);
@@ -85,9 +85,9 @@ export default function ScenesScreen() {
     <div className="sc-overview">
       <Stats label="Scene counts">
         <Stat label="Scenes" value={rows.length} sub={`from ${plural(new Set(rows.map(row => row.root)).size, 'separate start')}`} />
-        <Stat label="Every check passed" value={count(row => row.verdict === 'pass')} tone="pass" sub="recorded and verified" />
-        <Stat label="A check failed" value={count(row => row.verdict === 'fail')} tone="fail" sub="recorded, not verified" />
-        <Stat label="Not generated" value={count(row => row.status === 'failed')} tone="fail" sub="the model did not finish" />
+        <Stat label="Checks passed" value={count(row => row.verdict === 'pass')} tone="pass" sub="recorded and verified" />
+        <Stat label="Checks failed" value={count(row => row.verdict === 'fail')} tone="fail" sub="recorded, not verified" />
+        <Stat label="Failed" value={count(row => row.status === 'failed')} tone="fail" sub="the model did not finish" />
         <Stat label="Interrupted or draft" value={count(row => ['interrupted', 'cancelled', 'draft'].includes(row.status))} tone="warn" sub="brief saved, no recording" />
         <Stat label="Taught a student" value={used.size} sub={`in ${plural(runs.length, 'run')}`} />
       </Stats>

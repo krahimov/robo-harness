@@ -26,7 +26,7 @@ export function RecordDialog({ scene, seconds, onClose }: { scene: SceneRecord; 
     } catch (reason) { setProblem((reason as Error).message); setBusy(false); }
   }
   return (
-    <Dialog title="Save as demonstration" sub="Adds this recorded operation to the library and opens Workspace with it selected." onClose={() => { if (!busy) onClose(); }} onSubmit={() => void save()}
+    <Dialog keepOpen title="Save as demonstration" sub="Adds this recorded operation to the library and opens Workspace with it selected." onClose={() => { if (!busy) onClose(); }} onSubmit={() => void save()}
       footer={<><Button disabled={busy} onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" icon={Layers3} busy={busy} disabled={!name.trim()}>Save and open Workspace</Button></>}>
       {problem && <Notice tone="fail">{problem}</Notice>}
       {scene.demo_id && <Notice>This recording is already in the library. The saved demonstration is opened and keeps its name.</Notice>}

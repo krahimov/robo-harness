@@ -14,14 +14,14 @@ import { isWorking, kindName, methodName, outcomeLabel, outcomeOf, outcomeTone, 
 const HOME: Record<string, string> = { experiment: 'Open in Workspace', comparison: 'Open in Compare', 'teacher-student': 'Open in Teacher → Student', scene: 'Open in Scene builder', study: 'Open in Studies' };
 
 export function Trace({ kind, id, runs }: { kind: string; id: string; runs?: RunRow[] }) {
-  const { value: trace, error, reload } = useLoad<RunTrace>(`/runs/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`);
+  const { value: trace, error, reload, poll } = useLoad<RunTrace>(`/runs/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`);
   const row = trace?.run ?? runs?.find(run => run.id === id && run.kind === kind);
   const active = !!row && isWorking(row);
   useEffect(() => {
     if (!active) return;
-    const timer = setInterval(() => { if (!document.hidden) reload(); }, 4000);
+    const timer = setInterval(() => { if (!document.hidden) poll(); }, 4000);
     return () => clearInterval(timer);
-  }, [active, reload]);
+  }, [active, poll]);
   const home = recordHref(kind, id);
   return (
     <Page screen="runs" title={row?.name ?? 'Run'} badge={row && <Badge tone={outcomeTone(row)} dot>{outcomeLabel(row)}</Badge>}

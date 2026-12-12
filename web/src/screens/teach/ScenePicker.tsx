@@ -21,7 +21,7 @@ export function ScenePicker({ scenes, selected, onSelect, onReload }: { scenes: 
   const [query, setQuery] = useState('');
   const [at, setAt] = useState(0);
   const id = useId(), box = useRef<HTMLDivElement>(null);
-  useEffect(() => { setOpen(!selected); }, [selected]);
+  useEffect(() => { setOpen(!selected); }, [selected?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const found = useMemo(() => { const words = query.toLowerCase().split(/\s+/).filter(Boolean); return scenes.filter(scene => { const text = `${scene.name} ${embodimentName(scene.embodiment)} ${scene.outcome_ids.join(' ')}`.toLowerCase(); return words.every(word => text.includes(word)); }); }, [scenes, query]);
   const active = Math.min(at, found.length - 1);
   useEffect(() => { box.current?.querySelector('[data-active]')?.scrollIntoView({ block: 'nearest' }); }, [active]);

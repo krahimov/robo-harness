@@ -1,5 +1,5 @@
 /** Shared components. Styling lives in `ui/base.css`; screens only lay these out. */
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
 import { AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronUp, Copy, Info, Loader2, Search, X, XCircle, type LucideIcon } from 'lucide-react';
 
 export const cx = (...names: (string | false | null | undefined)[]) => names.filter(Boolean).join(' ');
@@ -176,7 +176,7 @@ export function Table<T>({ columns, rows, rowKey, selected, onOpen, empty, dense
   }, [rows, sort, columns]);
   if (!rows.length) return <>{empty ?? <Empty compact title="Nothing here yet" />}</>;
   return (
-    <div className="table-wrap" tabIndex={-1}>
+    <div className="table-wrap">
       <table className={cx('table', dense && 'dense')} aria-label={label}>
         <thead><tr>{columns.map(column => {
           const on = sort?.key === column.key;
@@ -190,14 +190,16 @@ export function Table<T>({ columns, rows, rowKey, selected, onOpen, empty, dense
 
 // --- Dialog --------------------------------------------------------------------------------------------------------
 
-/** A native modal dialog: the browser traps focus, closes on Escape and returns focus to the opener. */
-export function Dialog({ title, sub, onClose, children, footer, wide, onSubmit }: { title: ReactNode; sub?: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; onSubmit?: () => void }) {
+/** A native modal dialog: the browser traps focus, closes on Escape and returns focus to the opener.
+ *  `keepOpen` is for forms with typed work: a click outside does not close them. */
+export function Dialog({ title, sub, onClose, children, footer, wide, keepOpen, onSubmit }: { title: ReactNode; sub?: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; keepOpen?: boolean; onSubmit?: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  useEffect(() => { const dialog = ref.current!; if (!dialog.open) dialog.showModal(); return () => dialog.close(); }, []);
+  // A layout effect closes the dialog while it is still in the page; only then does the browser return focus.
+  useLayoutEffect(() => { const dialog = ref.current!; if (!dialog.open) dialog.showModal(); return () => dialog.close(); }, []);
   const body = <><div className="dialog-head"><div className="grow"><h2 id={titleId}>{title}</h2>{sub && <p>{sub}</p>}</div><IconButton icon={X} label="Close dialog" onClick={onClose} /></div><div className="dialog-body">{children}</div>{footer && <div className="dialog-foot">{footer}</div>}</>;
   return (
-    <dialog ref={ref} className={cx('dialog', wide && 'wide')} aria-labelledby={titleId} onCancel={event => { if (event.target !== ref.current) return; event.preventDefault(); onClose(); }} onMouseDown={event => { if (event.target === ref.current) onClose(); }}>
+    <dialog ref={ref} className={cx('dialog', wide && 'wide')} aria-labelledby={titleId} onCancel={event => { if (event.target !== ref.current) return; event.preventDefault(); onClose(); }} onMouseDown={event => { if (event.target === ref.current && !keepOpen) onClose(); }}>
       {onSubmit ? <form onSubmit={event => { event.preventDefault(); event.stopPropagation(); onSubmit(); }}>{body}</form> : body}
     </dialog>
   );
@@ -206,7 +208,13 @@ export function Dialog({ title, sub, onClose, children, footer, wide, onSubmit }
 /** A button that opens a small panel under it. Closes on Escape, on a click outside, and when `close` is called. */
 export function Popover({ trigger, children, align = 'left', label }: { trigger: (props: { onClick: () => void; 'aria-expanded': boolean; 'aria-haspopup': 'dialog' }) => ReactNode; children: (close: () => void) => ReactNode; align?: 'left' | 'right'; label: string }) {
   const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLDivElement>(null), panel = useRef<HTMLDivElement>(null);
+  // Slide the panel sideways when it would leave the window.
+  useLayoutEffect(() => {
+    if (!open || !panel.current) return;
+    const { left, right } = panel.current.getBoundingClientRect();
+    panel.current.style.translate = `${Math.max(8 - left, Math.min(0, innerWidth - 8 - right))}px 0`;
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const away = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
@@ -214,7 +222,7 @@ export function Popover({ trigger, children, align = 'left', label }: { trigger:
     document.addEventListener('pointerdown', away); document.addEventListener('keydown', escape, true);
     return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', escape, true); };
   }, [open]);
-  return <div ref={root} style={{ position: 'relative' }}>{trigger({ onClick: () => setOpen(value => !value), 'aria-expanded': open, 'aria-haspopup': 'dialog' })}{open && <div className="popover" role="dialog" aria-label={label} style={{ top: 'calc(100% + 6px)', [align]: 0 }}>{children(() => setOpen(false))}</div>}</div>;
+  return <div ref={root} style={{ position: 'relative' }}>{trigger({ onClick: () => setOpen(value => !value), 'aria-expanded': open, 'aria-haspopup': 'dialog' })}{open && <div ref={panel} className="popover" role="dialog" aria-label={label} style={{ top: 'calc(100% + 6px)', [align]: 0 }}>{children(() => setOpen(false))}</div>}</div>;
 }
 
 // --- Toasts --------------------------------------------------------------------------------------------------------

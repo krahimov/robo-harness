@@ -5,12 +5,13 @@ import { Badge, Button, Card, Dialog, Hash, KeyValues, Loading, Notice, StatusBa
 import { Meter } from '../../ui/charts';
 import { dateTime, duration, plural } from '../../ui/format';
 import { api, type Runtime } from '../../types';
+import { seedSpan } from '../../studio/comparisons';
 import { fileName, saveBlob, useLoad } from '../../studio/records';
 import { useStudio } from '../../studio/store';
 import { Page } from '../../shell/Page';
 import { to } from '../../shell/router';
 import { ArmIntervals, Decisions, Limits, MatrixKey, ProtocolReceipt, SeedMatrix, Warnings } from './parts';
-import { PHASE_NAMES, PHASE_PURPOSE, phaseState, seedSpan, STUDY_STATUS, type Attempt, type Phase, type PhaseId, type Study } from './studies';
+import { PHASE_NAMES, PHASE_PURPOSE, phaseState, STUDY_STATUS, type Attempt, type Phase, type PhaseId, type Study } from './studies';
 
 const revisionOf = (runtime: Runtime | null | undefined) => (runtime?.revision ? <><span className="num">{runtime.revision.slice(0, 7)}</span>{runtime.dirty && <span className="muted"> with uncommitted changes</span>}</> : <span className="muted">not recorded</span>);
 const took = (attempt: Attempt) => (attempt.finished_at ? (Date.parse(attempt.finished_at) - Date.parse(attempt.started_at)) / 1000 : null);
@@ -52,16 +53,16 @@ const IRREVERSIBLE: Record<'confirm' | 'lock' | 'cancel', { title: string; text:
 };
 
 export function StudyPage({ id }: { id: string }) {
-  const { value: study, error, reload } = useLoad<Study>('/studies/' + id);
+  const { value: study, error, reload, poll } = useLoad<Study>('/studies/' + id);
   const { busy, perform, refresh, refreshSystem } = useStudio();
   const toast = useToast();
   const [asking, setAsking] = useState<keyof typeof IRREVERSIBLE>();
   const running = study?.status === 'running';
   useEffect(() => {
     if (!running) return;
-    const timer = setInterval(() => { if (!document.hidden) reload(); }, 1000);
+    const timer = setInterval(() => { if (!document.hidden) poll(); }, 1000);
     return () => { clearInterval(timer); refresh().catch(() => {}); void refreshSystem(); }; // the run and demonstration counts in the sidebar
-  }, [running, reload, refresh, refreshSystem]);
+  }, [running, poll, refresh, refreshSystem]);
   if (error && !study) return <Page screen="studies" title="Study"><Notice tone="fail" title="Could not open this study." actions={<Button size="sm" onClick={reload}>Try again</Button>}>{error}</Notice></Page>;
   if (!study) return <Page screen="studies" title="Study"><Loading label="Loading the study…" /></Page>;
 
@@ -91,6 +92,7 @@ export function StudyPage({ id }: { id: string }) {
       {study.status === 'altered' && <Notice tone="fail" title="The stored protocol was changed.">It no longer matches the hash taken when the study was created, so nothing more can run or be locked.</Notice>}
       {study.lock.matches === false && <Notice tone="fail" title="The locked result was changed.">The stored snapshot no longer matches its hash. Do not rely on the numbers below.</Notice>}
       {study.ended_because && study.status !== 'altered' && <Notice tone="warn" title={study.status === 'inconclusive' ? 'This study is inconclusive.' : 'This study has stopped.'}>{study.ended_because}</Notice>}
+      <Warnings notes={study.notes ?? []} />
 
       <div className="st-phases">{study.phases.map((phase, index) => <PhaseCard key={phase.id} phase={phase} index={index + 1} />)}<LockCard study={study} /></div>
 
@@ -136,12 +138,12 @@ export function StudyPage({ id }: { id: string }) {
           </Card>}
           {revisions.size > 1 && <Notice tone="warn" title="Phases ran on different code.">Their revisions differ, so the phases may not behave the same. The confirm phase itself ran on one revision.</Notice>}
           <Card title="Protocol" sub={`Registered ${dateTime(study.created_at)}. It cannot be edited.`} tools={<Badge tone={study.protocol_matches ? 'pass' : 'fail'} dot>{study.protocol_matches ? 'Hash matches' : 'Hash differs'}</Badge>}>
-            <div className="stack"><ProtocolReceipt protocol={study.protocol} sha256={study.protocol_sha256} /><Warnings notes={study.notes ?? []} /><Limits notes={study.notes ?? []} /></div>
+            <div className="stack"><ProtocolReceipt protocol={study.protocol} sha256={study.protocol_sha256} /><Limits notes={study.notes ?? []} /></div>
           </Card>
         </div>
       </div>
 
-      {asking && <Dialog title={IRREVERSIBLE[asking].title} onClose={() => setAsking(undefined)} footer={<><Button onClick={() => setAsking(undefined)}>Go back</Button><Button variant={asking === 'cancel' ? 'danger' : 'primary'} disabled={busy} onClick={() => void (asking === 'confirm' ? start('confirm') : asking === 'lock' ? lock() : cancel())}>{IRREVERSIBLE[asking].action}</Button></>}><p className="soft">{IRREVERSIBLE[asking].text(study)}</p></Dialog>}
+      {asking && <Dialog title={IRREVERSIBLE[asking].title} onClose={() => setAsking(undefined)} footer={<><Button onClick={() => setAsking(undefined)}>Go back</Button><Button variant={asking === 'cancel' ? 'danger' : 'primary'} disabled={busy} onClick={() => void (asking === 'confirm' ? start('confirm') : asking === 'lock' ? lock() : cancel())}>{IRREVERSIBLE[asking].action}</Button></>}><p className="soft">{IRREVERSIBLE[asking].text(study)}</p>{asking === 'confirm' && <Warnings notes={study.notes ?? []} />}</Dialog>}
     </Page>
   );
 }

@@ -121,7 +121,9 @@ function Days({ entries, lit, day: chosen, onDay }: { entries: Entry[]; lit: Set
 
 /** Memoised: the list is drawn again for every filter change, its rows are not. */
 const Result = memo(function Result({ run }: { run: RunRow }) {
-  const reason = run.error && <p className={cx('rh-reason', outcomeOf(run) === 'failed' ? 'fail' : 'warn')} title={run.error}>{firstLines(run.error)}</p>;
+  // A run that was blocked stores why in its message, not as an error.
+  const why = run.error ?? (run.status === 'blocked' ? run.note : null);
+  const reason = why && <p className={cx('rh-reason', outcomeOf(run) === 'failed' ? 'fail' : 'warn')} title={why}>{firstLines(why)}</p>;
   if (run.withheld) return <span className="muted" title={run.note ?? undefined}>Hidden until the confirm phase of its study ends</span>;
   if (run.kind === 'comparison' || run.kind === 'study') return <>{reason}{run.kind === 'study' && (run.verdict || run.note) && <p className="soft">{run.verdict ?? run.note}</p>}<ul className="rh-arms">{run.arms?.map(arm => <li key={arm.experiment_id}><span className="truncate" title={arm.name}>{arm.name}</span><span className="num">{arm.passes} of {arm.resolved}</span><IntervalBar rate={arm.resolved ? arm.passes / arm.resolved : null} ci={arm.ci95} who={actor(arm.method)} label={arm.name} /></li>)}</ul></>;
   if (run.kind === 'scene') {
@@ -129,12 +131,14 @@ const Result = memo(function Result({ run }: { run: RunRow }) {
     const passed = checks.filter(check => check.status === 'pass').length;
     return <>{reason}{checks.length > 0 && <div className="rh-score"><span><b className="num">{passed} of {checks.length}</b> checks passed</span><SeedGrid size="sm" label="Checks" cells={checks.map((check, index) => ({ key: String(index), status: check.status, title: `${check.label}: ${check.status}` }))} /></div>}{!reason && !checks.length && <span className="muted">No checks recorded</span>}</>;
   }
+  // Recordings made while a program was being developed are practice, not results.
+  const results = run.cells.some(cell => cell.phase) ? run.cells.filter(cell => cell.phase === 'holdout') : run.cells;
   const judged = run.resolved !== null && run.passes !== null;
   const open = judged && run.planned !== null && run.planned > run.resolved! ? run.planned - run.resolved! : 0;
   return <>
     {judged && <div className="rh-score">
-      <span><b className="num">{run.passes} of {run.resolved}</b> {run.kind === 'teacher-student' ? 'held-out starts passed, best student' : 'resolved attempts passed'}{open > 0 && <span className="muted">, {open} not resolved</span>}</span>
-      {run.cells.length > 0 && <SeedGrid size="sm" label="Attempts" cells={run.cells} />}
+      <span><b className="num">{run.passes} of {run.resolved}</b> {run.kind === 'teacher-student' ? 'held-out starts passed, best student' : results.length < run.cells.length ? 'final evaluations passed' : 'resolved attempts passed'}{open > 0 && <span className="muted">, {open} not resolved</span>}</span>
+      {results.length > 0 && <SeedGrid size="sm" label="Attempts" cells={results} />}
       {run.ci95 && <span className="rh-ci"><IntervalBar rate={run.resolved ? run.passes! / run.resolved : null} ci={run.ci95} who={run.kind === 'teacher-student' ? 'student' : actor(run.method)} /><span className="num small muted">{range(run.ci95)}</span></span>}
     </div>}
     {run.verdict && <p className="small soft">{verdictName(run.verdict)}</p>}

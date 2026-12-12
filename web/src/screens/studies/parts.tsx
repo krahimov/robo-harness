@@ -3,8 +3,10 @@ import { Fragment, type ReactNode } from 'react';
 import { Badge, Hash, KeyValues, More, Notice, cx } from '../../ui';
 import { IntervalAxis, IntervalBar } from '../../ui/charts';
 import { adapterName, embodimentName, percent, plural } from '../../ui/format';
+import { seedSpan } from '../../studio/comparisons';
+import { range } from '../../studio/runs';
 import { to } from '../../shell/router';
-import { DECISIONS, PHASE_NAMES, PHASES, pValue, seedSpan, whoIs, type ArmRun, type Note, type Protocol, type Result } from './studies';
+import { DECISIONS, PHASE_NAMES, PHASES, pValue, whoIs, type ArmRun, type Note, type Protocol, type Result } from './studies';
 
 export const Warnings = ({ notes }: { notes: Note[] }) => <>{notes.filter(note => note.tone === 'warn').map(note => <Notice key={note.text} tone="warn">{note.text}</Notice>)}</>;
 export function Limits({ notes }: { notes: Note[] }) {
@@ -56,7 +58,7 @@ export function ArmIntervals({ arms, reference }: { arms: Pick<ArmRun, 'name' | 
       {arms.map(arm => (
         <div key={arm.name} className="st-arm">
           <div className="row wrap"><i className={cx('key-dot', 'tone-' + whoIs(arm.adapter))} /><span className="st-name">{arm.name}</span>{arm.name === reference && <Badge>reference</Badge>}{arm.baseline && <Baseline />}</div>
-          <div className="st-rate num"><b>{percent(arm.rate)}</b><span>{arm.passes} of {arm.resolved}</span><span className="muted">{arm.ci95 ? `${Math.round(arm.ci95[0] * 100)}–${Math.round(arm.ci95[1] * 100)}%` : 'no interval'}</span></div>
+          <div className="st-rate num"><b>{percent(arm.rate)}</b><span>{arm.passes} of {arm.resolved}</span><span className="muted">{arm.ci95 ? range(arm.ci95) : 'no interval'}</span></div>
           <IntervalBar rate={arm.rate} ci={arm.ci95} who={whoIs(arm.adapter)} reference={mark} label={arm.name} />
           {arm.unresolved > 0 && <p className="hint">{plural(arm.unresolved, 'attempt')} without a pass or fail verdict, left out of the rate.</p>}
         </div>

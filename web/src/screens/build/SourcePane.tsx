@@ -1,5 +1,5 @@
 /** The scene's source: its Python and MJCF program, or the resolved specification of a tabletop scene. */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Check, Code2, Copy, Play, RotateCcw } from 'lucide-react';
 import { Badge, Button, Empty, Notice } from '../../ui';
 import { integer } from '../../ui/format';
@@ -8,28 +8,27 @@ import type { SceneStudio } from './useSceneStudio';
 
 export const sourceKind = (s: Pick<SceneStudio, 'current' | 'usesCode'>): 'code' | 'spec' => ((s.current ? s.current.builder === 'code' : s.usesCode) ? 'code' : 'spec');
 
-export function SourcePane({ studio: s, onRan }: { studio: SceneStudio; onRan: () => void }) {
+export function SourcePane({ studio: s, draft, onDraft, onRan }: { studio: SceneStudio; draft?: string; onDraft: (text: string | undefined) => void; onRan: () => void }) {
   const kind = sourceKind(s);
   const saved = useMemo(() => (kind === 'code' ? s.current?.spec?.code ?? '' : s.current?.spec ? JSON.stringify(s.current.spec, null, 2) : ''), [kind, s.current?.id, s.current?.status, s.current?.spec]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [text, setText] = useState(saved);
+  const text = draft ?? saved;
   const [copied, setCopied] = useState(false);
-  useEffect(() => setText(saved), [saved]);
   if (!saved) return <Empty icon={Code2} title={kind === 'code' ? 'No code yet' : 'No specification yet'} action={!s.current && <Button disabled={s.blocked} busy={s.busy === 'template'} onClick={() => void s.template(true, 'franka-freeform-v1')}>Open the Franka example</Button>}>{s.running ? 'The program appears here when the build finishes.' : s.current ? 'This request has not produced a scene. Send it, or open another scene.' : 'Describe a scene, or open an example to read and edit its program.'}</Empty>;
   // Worlds made in the older general format are described by a specification the server only accepts from its own builder.
   const readOnly = kind === 'spec' && isGeneralEmbodiment(s.current?.embodiment);
   const edited = text !== saved, running = s.busy === 'run-code' || s.busy === 'source';
-  const run = async () => { if (kind === 'code' ? await s.runCode(text) : await s.applySpec(text)) onRan(); };
+  const run = async () => { if (kind === 'code' ? await s.runCode(text) : await s.applySpec(text)) { onDraft(undefined); onRan(); } };
   return (
     <div className="bl-source">
       <header>
         <div className="grow"><strong>{kind === 'code' ? 'Scene program' : 'Scene specification'}</strong><p>{kind === 'code' ? 'Python and MJCF. Running it saves a revision.' : readOnly ? 'Read only. Use the object controls, or ask the model for a change.' : 'Applying it saves a new MuJoCo revision.'}</p></div>
         {edited && <Badge tone="warn">Edited</Badge>}
         <Button size="sm" icon={copied ? Check : Copy} onClick={() => navigator.clipboard?.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1400); }).catch(() => {})}>{copied ? 'Copied' : 'Copy'}</Button>
-        {edited && <Button size="sm" icon={RotateCcw} disabled={running} onClick={() => { setText(saved); s.setCodeError(''); }}>Undo edits</Button>}
+        {edited && <Button size="sm" icon={RotateCcw} disabled={running} onClick={() => { onDraft(undefined); s.setCodeError(''); }}>Undo edits</Button>}
         {!readOnly && <Button size="sm" icon={Play} busy={running} disabled={s.blocked || (kind === 'code' ? text.trim().length < 20 : !text.trim())} onClick={() => void run()}>{kind === 'code' ? 'Run in MuJoCo' : 'Apply and simulate'}</Button>}
       </header>
       {s.codeError && kind === 'code' && <div className="bl-source-error"><Notice tone="fail" title="The program did not run." onDismiss={() => s.setCodeError('')}><pre>{s.codeError}</pre></Notice></div>}
-      <Editor label={kind === 'code' ? 'Scene program in Python and MJCF' : 'Scene specification, JSON'} language={kind === 'code' ? 'python' : 'json'} value={text} readOnly={readOnly || running} onChange={setText} />
+      <Editor label={kind === 'code' ? 'Scene program in Python and MJCF' : 'Scene specification, JSON'} language={kind === 'code' ? 'python' : 'json'} value={text} readOnly={readOnly || running} onChange={next => onDraft(next === saved ? undefined : next)} />
       <footer className="num"><span>{integer(text.split('\n').length)} lines</span><span>{integer(text.length)} characters</span></footer>
     </div>
   );

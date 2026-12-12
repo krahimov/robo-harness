@@ -113,7 +113,10 @@ function useStudioState() {
   useEffect(() => {
     if (!run || !isActive(run.status)) return;
     let live = true;
+    let asking = false;
     const timer = setInterval(async () => {
+      if (asking) return;
+      asking = true;
       try {
         const next = await api<Experiment>('/experiments/' + run.id);
         if (!live) return;
@@ -123,7 +126,7 @@ function useStudioState() {
         const first = next.results?.[0];
         if (first && shown.current.run === next.id && !next.results?.some(episode => episode.id === shown.current.episode)) await openRecording(first.artifact_id, `${next.name} / attempt ${first.index}`, first);
         await refresh(); void refreshSystem();
-      } catch (problem) { if (live) setError((problem as Error).message); }
+      } catch (problem) { if (live) setError((problem as Error).message); } finally { asking = false; }
     }, 850);
     return () => { live = false; clearInterval(timer); };
   }, [run?.id, run?.status, refresh, refreshSystem, openRecording]);

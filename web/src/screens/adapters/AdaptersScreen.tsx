@@ -2,7 +2,7 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { ArrowRight, Check, Copy, Minus, RefreshCw } from 'lucide-react';
 import { Badge, Button, Card, Hash, IconButton, KeyValues, Notice, Stat, Stats, cx, useToast } from '../../ui';
-import { dateTime, humanize, plural } from '../../ui/format';
+import { adapterName, dateTime, humanize, plural } from '../../ui/format';
 import { useLoad } from '../../studio/records';
 import { useRecords, useStudio } from '../../studio/store';
 import { Page } from '../../shell/Page';
@@ -58,7 +58,7 @@ function Row({ adapter, judges }: { adapter: Adapter; judges?: JudgeStatus }) {
   return (
     <li className="ad-row" id={adapter.id}>
       <div className="ad-what">
-        <div className="row wrap"><h3>{adapter.name}</h3><Badge tone={adapter.ready ? 'pass' : 'neutral'} dot>{adapter.ready ? (adapter.id === 'http' ? 'Address set' : 'Connected') : 'Not connected'}</Badge>{paradigm && <Badge tone="accent">{paradigm}</Badge>}</div>
+        <div className="row wrap"><h3>{adapter.id === 'replay' ? adapterName(adapter.id) : adapter.name}</h3><Badge tone={adapter.ready ? 'pass' : 'neutral'} dot>{adapter.ready ? (adapter.id === 'http' ? 'Address set' : 'Connected') : 'Not connected'}</Badge>{paradigm && <Badge tone="accent">{paradigm}</Badge>}</div>
         <p className="soft">{adapter.description}</p>
         {limits.length > 0 && <ul className="ad-limits">{limits.map(limit => <li key={limit}>{limit}</li>)}</ul>}
         {adapter.type === 'model' && <Usage adapter={adapter} />}

@@ -6,7 +6,7 @@ import { dateTime, duration, embodimentName, integer, modelName, tidyNumbers } f
 import { to } from '../../shell/router';
 import type { Workbench } from '../../workbench/model';
 import { ChecksCard } from '../../workbench/Readouts';
-import { activeScene, builderName, type SceneRecord } from './scene';
+import { activeScene, builderName, originOf, type SceneRecord } from './scene';
 import type { RenderPreset, SceneStudio } from './useSceneStudio';
 
 const PHYSICS = 'physics_';
@@ -19,16 +19,14 @@ export function ChecksPanel({ studio: s, wb, onCode }: { studio: SceneStudio; wb
   const physics = wb.checks.filter(check => check.id.startsWith(PHYSICS));
   const task = wb.checks.filter(check => !check.id.startsWith(PHYSICS));
   const passed = task.filter(check => check.status === 'pass').length;
-  const origin = scene.builder === 'code' ? (scene.source === 'template' ? 'part of the example' : 'written with the scene by its author') : isSavedTask(scene) ? 'from the saved task' : 'built into the studio';
   return <>
-    <ChecksCard wb={{ ...wb, checks: task }} sub={`${passed} of ${task.length} passed, ${origin}`} />
+    <ChecksCard wb={{ ...wb, checks: task }} sub={`${passed} of ${task.length} passed, ${originOf(scene)}`} />
     <PhysicsCard scene={scene} checks={physics} wb={wb} />
     <Receipt scene={scene} onCode={onCode} studio={s} />
     <BlenderCard studio={s} scene={scene} />
     {scene.package_source?.attachments && <Card className="readout" title="Imported source files" sub={scene.package_source.note}><ul className="stack tight">{Object.entries(scene.package_source.attachments).map(([name, url]) => <li key={name}><a className="row small" href={url} download><Download size={13} /><span className="truncate">{name}</span></a></li>)}</ul></Card>}
   </>;
 }
-const isSavedTask = (scene: SceneRecord) => !!scene.task_id;
 
 /** Shown only when the audit ran on this recording. */
 function PhysicsCard({ scene, checks, wb }: { scene: SceneRecord; checks: Workbench['checks']; wb: Workbench }) {

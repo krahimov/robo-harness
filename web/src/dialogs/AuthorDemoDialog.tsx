@@ -1,7 +1,7 @@
 /** Record a demonstration in MuJoCo, from the task's script or from keyframes. */
 import { useState } from 'react';
 import { CircleDot, Plus, X } from 'lucide-react';
-import { Badge, Button, Checkbox, Dialog, Empty, Field, IconButton, KeyValues, Notice, Segmented } from '../ui';
+import { Badge, Button, Checkbox, Dialog, Empty, Field, IconButton, KeyValues, Notice, Segmented, useToast } from '../ui';
 import { embodimentName } from '../ui/format';
 import { api, type Demo, type Waypoint } from '../types';
 import { MAX_CONTEXT, useStudio } from '../studio/store';
@@ -10,6 +10,7 @@ const AXES = { x: [-0.5, 0.5], y: [-0.35, 0.35], z: [0.025, 0.45] } as const;
 
 export function AuthorDemoDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (demo: Demo) => void }) {
   const { setup, change, refresh, openRecording } = useStudio();
+  const toast = useToast();
   const { scene, taskId } = setup;
   const [name, setName] = useState('Block to tray / new demonstration');
   const [mode, setMode] = useState<'scripted' | 'keyframes'>('scripted');
@@ -22,12 +23,14 @@ export function AuthorDemoDialog({ onClose, onSaved }: { onClose: () => void; on
   const save = () => attempt(async () => {
     const demo = await api<Demo>('/demos', { name, scene, task_id: taskId || null, clearance, ...(mode === 'keyframes' ? { waypoints } : {}) });
     await refresh();
-    if (setup.demoIds.length < MAX_CONTEXT) change({ demoIds: [...setup.demoIds, demo.id] });
+    const room = setup.demoIds.length < MAX_CONTEXT;
+    if (room) change({ demoIds: [...setup.demoIds, demo.id] });
     await openRecording(demo.artifact_id, demo.name);
+    toast(room ? 'Demonstration recorded, saved and added to the context.' : `Demonstration recorded and saved. The context already holds ${MAX_CONTEXT}, so it was not added.`);
     onSaved(demo);
   });
   return (
-    <Dialog title="Author a demonstration" sub="Records observations and actions together at the simulator’s control rate." onClose={onClose} onSubmit={save}
+    <Dialog keepOpen title="Author a demonstration" sub="Records observations and actions together at the simulator’s control rate." onClose={onClose} onSubmit={save}
       footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" icon={CircleDot} busy={busy} disabled={mode === 'keyframes' && waypoints.length < 2}>Record and save</Button></>}>
       {problem && <Notice tone="fail">{problem}</Notice>}
       <Field label="Name"><input required value={name} maxLength={100} onChange={event => setName(event.target.value)} /></Field>

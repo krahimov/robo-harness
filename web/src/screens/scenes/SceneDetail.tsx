@@ -9,6 +9,7 @@ import { useLoad, type RunRow } from '../../studio/records';
 import { distinct, useWorkbench } from '../../workbench/model';
 import { Workbench } from '../../workbench/Workbench';
 import { to } from '../../shell/router';
+import { originOf } from '../build/scene';
 import { HARNESS, NO_ROBOT, OWN_ROBOT, outcomeOf, PHYSICS, type SceneRow } from './records';
 
 const Num = ({ children, unit }: { children: ReactNode; unit?: string }) => <span className="num">{children}{unit && <span className="unit">{unit}</span>}</span>;
@@ -70,7 +71,7 @@ function Authoring({ row }: { row: SceneRow }) {
   return (
     <Card title="Authoring">
       <KeyValues items={[
-        ['Model', record.model ? row.modelLabel : 'None, built-in template'],
+        ['Model', record.model ? row.modelLabel : `None. ${row.modelLabel}`],
         ['Builder', BUILDERS[record.builder ?? ''] ?? 'not recorded'],
         ['World', embodimentName(record.embodiment)],
         ['Robot', row.robot === OWN_ROBOT ? 'written in the scene itself' : row.robot === NO_ROBOT ? 'not recorded' : row.robot],
@@ -129,9 +130,9 @@ export function SceneDetail({ row, family, runs, runsError }: { row: SceneRow; f
   return (
     <div className="sc-detail">
       <div className="row wrap sc-facts"><Badge outline>{row.modelLabel}</Badge><Badge outline>{row.robot === NO_ROBOT ? 'Robot not recorded' : row.robot === OWN_ROBOT ? 'Robot built in the scene' : row.robot}</Badge>{row.revisions > 1 && <Badge outline>Revision {row.revision} of {row.revisions}</Badge>}<span className="small muted num">{dateTime(row.createdAt)}</span></div>
-      {record.error && <Notice tone={row.status === 'failed' ? 'fail' : 'warn'} title={row.status === 'interrupted' ? 'Interrupted.' : 'Not generated.'}>{record.error}</Notice>}
+      {record.error && <Notice tone={row.status === 'failed' ? 'fail' : 'warn'} title={row.status === 'interrupted' ? 'Interrupted.' : 'The scene was not generated.'}>{record.error}</Notice>}
       {checks.length > 0 && <Stats label="Scene facts">
-        <Stat label="Checks passed" value={row.passed} unit={`of ${checks.length}`} tone={row.verdict === 'fail' ? 'fail' : row.verdict === 'pass' ? 'pass' : 'warn'} sub={own.length ? `${own.length} written by the author` : 'all measured by the studio'} />
+        <Stat label="Checks passed" value={row.passed} unit={`of ${checks.length}`} tone={row.verdict === 'fail' ? 'fail' : row.verdict === 'pass' ? 'pass' : 'warn'} sub={own.length ? `${own.length} ${originOf(record)}` : 'all measured by the studio'} />
         {row.length && <Stat label="Length" value={row.length.seconds.toFixed(1)} unit="s" sub={`${row.length.frames} frames`} />}
         {telemetry?.nbody !== undefined && <Stat label="Bodies" value={telemetry.nbody} sub={`${telemetry.ngeom} geoms`} />}
         {telemetry?.nu !== undefined && <Stat label="Actuators" value={telemetry.nu} sub={`${telemetry.nv} degrees of freedom`} />}

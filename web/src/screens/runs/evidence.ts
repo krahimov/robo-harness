@@ -39,7 +39,7 @@ export function supportOf(trace: RunTrace, number: TraceNumber): Support {
     const { iteration } = heldOut(number);
     for (const record of trace.records) if (record.kind === 'scene' || (iteration !== null && record.kind === 'student_policy' && iterationOf(record.role) === iteration)) records.add(record.id);
   }
-  for (const episode of episodesOf(trace)) if (episode.evaluation_id && records.has(episode.evaluation_id)) { records.add(episode.run); if (episode.episode_id) records.add(episode.episode_id); }
+  for (const episode of episodesOf(trace)) if ([episode.evaluation_id, episode.episode_id].some(id => id && records.has(id))) { records.add(episode.run); for (const id of [episode.evaluation_id, episode.episode_id]) if (id) records.add(id); }
   if (trace.run.kind === 'study') for (const record of trace.records) { if (record.kind === 'judge' || record.kind === 'study' || record === trace.records.filter(item => item.kind === 'comparison').pop()) records.add(record.id); }
   else if (trace.run.kind === 'experiment' || trace.run.kind === 'comparison') for (const record of judgesOf(trace, records)) records.add(record);
   const files = new Set(trace.files.filter(file => file.record && records.has(file.record.id)).map(file => file.path));

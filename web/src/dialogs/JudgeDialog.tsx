@@ -26,7 +26,7 @@ export function JudgeDialog({ judge, onClose, onSaved }: { judge: Partial<Judge>
     } catch (error) { setProblem((error as Error).message); } finally { setBusy(false); }
   };
   return (
-    <Dialog wide title={judge.id ? `${judge.name}, new version` : 'Create a judge'} sub={judge.id ? `Saving adds a version after v${judge.version}. Past experiments keep the one they used.` : 'A judge decides how evidence is inspected. The task decides what counts as success.'} onClose={onClose} onSubmit={save}
+    <Dialog wide keepOpen title={judge.id ? `${judge.name}, new version` : 'Create a judge'} sub={judge.id ? `Saving adds a version after v${judge.version}. Past experiments keep the one they used.` : 'A judge decides how evidence is inspected. The task decides what counts as success.'} onClose={onClose} onSubmit={save}
       footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" icon={Save} busy={busy}>{judge.id ? 'Save new version' : 'Save judge'}</Button></>}>
       {problem && <Notice tone="fail">{problem}</Notice>}
       <Segmented block label="Kind of judge" items={[{ id: 'state', label: 'State checks' }, { id: 'vlm', label: 'VLM judge' }]} value={kind} onChange={next => { setKind(next); if (next === 'state' && !tools.includes('inspect_state')) setTools([...tools, 'inspect_state']); }} />

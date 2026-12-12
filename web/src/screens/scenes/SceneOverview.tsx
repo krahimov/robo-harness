@@ -10,7 +10,7 @@ const tally = (items: { key: string; label: string }[]) => {
   return [...found.values()].sort((a, b) => b.count - a.count);
 };
 
-const PARTS = [['pass', 'passed'], ['fail', 'check failed'], ['none', 'not generated'], ['open', 'not finished']] as const;
+const PARTS = [['pass', 'passed'], ['fail', 'checks failed'], ['none', 'failed'], ['open', 'not finished']] as const;
 const partOf = (row: SceneRow): (typeof PARTS)[number][0] => row.status === 'failed' ? 'none' : row.status !== 'ready' ? 'open' : row.verdict === 'pass' ? 'pass' : row.verdict === 'fail' ? 'fail' : 'open';
 
 function Breakdown({ rows, onFilter }: { rows: SceneRow[]; onFilter: (patch: Partial<Filters>) => void }) {

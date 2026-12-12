@@ -34,6 +34,7 @@
   --warn: #e5b869;
   --warn-soft: rgb(229 184 105 / 0.13);
   --quiet-soft: rgb(226 236 228 / 0.07);
+  --row-hover: rgb(226 236 228 / 0.028);
 
   /* Who acted. The same policy has the same colour on every screen. */
   --teacher: #d8ddd5;

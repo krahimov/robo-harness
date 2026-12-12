@@ -6,6 +6,7 @@ import { Meter, SeedGrid } from '../../ui/charts';
 import { adapterName, dateTime, humanize, plural, tidyNumbers } from '../../ui/format';
 import { api, type Demo, type Episode, type Experiment } from '../../types';
 import { download, fileName, firstVerdict } from '../../studio/records';
+import { WITHHELD } from '../../studio/comparisons';
 import { isActive, MAX_CONTEXT, setupFrom, useStudio } from '../../studio/store';
 import { CameraFrameDialog, type CameraFrame } from '../../dialogs/CameraFrameDialog';
 import { to } from '../../shell/router';
@@ -26,6 +27,8 @@ export function ResultsPanel({ run, frameIndex }: { run?: Experiment; frameIndex
   const astra = run.adapter === 'astra';
   const passes = episodes.filter(item => firstVerdict(item)?.status === 'pass').length;
   const resolved = episodes.filter(item => ['pass', 'fail'].includes(firstVerdict(item)?.status)).length;
+  // The export follows each attempt's latest verdict; the score above follows the first one.
+  const exportable = episodes.filter(item => item.evaluations[0]?.status === 'pass').length;
   const review = episode?.reviews[0];
   const open = (item: Episode) => perform(async () => { setNote(''); await openRecording(item.artifact_id, `${run.name} / attempt ${item.index}`, item); });
   const decide = (decision: string) => perform(async () => { await api(`/episodes/${episode!.id}/reviews`, { decision, note }); await reloadRun(run.id); setNote(''); toast('Human review saved.'); });
@@ -33,12 +36,12 @@ export function ResultsPanel({ run, frameIndex }: { run?: Experiment; frameIndex
     <div className="ws-results">
       <section className="ws-section">
         <div className="row between"><StatusBadge status={run.status} /><span className="small muted">{dateTime(run.created_at)}</span></div>
-        <div className="ws-score"><strong className="num">{astra ? `${run.holdout_passes || 0}/${run.holdout_completed || 0}` : `${passes}/${resolved}`}</strong><span>{run.fault_injection ? 'diagnostic episode, no holdouts' : astra ? 'final evaluations passed' : 'resolved attempts passed'}<small>{adapterName(run.adapter)}, {plural(run.context.length, 'demonstration')} in context</small></span></div>
+        {run.withheld ? <Notice title="Verdicts are hidden for now">{WITHHELD}</Notice> : <div className="ws-score"><strong className="num">{astra ? `${run.holdout_passes || 0}/${run.holdout_completed || 0}` : `${passes}/${resolved}`}</strong><span>{run.fault_injection ? 'diagnostic episode, no holdouts' : astra ? 'final evaluations passed' : 'resolved attempts passed'}<small>{adapterName(run.adapter)}, {plural(run.context.length, 'demonstration')} in context</small></span></div>}
         {running && <><Meter who="run" label="Attempts judged" value={run.completed} max={astra ? run.episodes + (run.max_attempts || 3) : run.episodes} /><p className="hint" role="status">{run.completed} of {run.episodes} recordings judged</p></>}
         {run.error && <Notice tone="fail">{run.error}</Notice>}
         <div className="row wrap">
           {running ? <Button size="sm" icon={Square} onClick={() => perform(async () => { await api(`/experiments/${run.id}/cancel`, {}); toast('Cancellation requested. Judging already in flight may finish first.'); })}>Cancel run</Button>
-            : <><Button size="sm" icon={RotateCcw} onClick={() => { change(setupFrom(run)); toast('Run configuration restored.'); }}>Restore setup</Button>{passes > 0 && <Button size="sm" icon={Download} disabled={busy} onClick={() => perform(async () => { await download('/datasets/export', { name: run.name + '-passing', experiment_id: run.id, only_passing: true }, fileName(run.name + '-passing', 'dataset') + '.zip'); toast('Exported the passing attempts as a LeRobot-compatible bundle.'); })}>Export passing</Button>}</>}
+            : <><Button size="sm" icon={RotateCcw} onClick={() => { change(setupFrom(run)); toast('Run configuration restored.'); }}>Restore setup</Button>{exportable > 0 && <Button size="sm" icon={Download} disabled={busy} title={`${plural(exportable, 'attempt')} whose latest verdict is a pass`} onClick={() => perform(async () => { await download('/datasets/export', { name: run.name + '-passing', experiment_id: run.id, only_passing: true }, fileName(run.name + '-passing', 'dataset') + '.zip'); toast('Exported the passing attempts as a LeRobot-compatible bundle.'); })}>Export passing</Button>}</>}
           <a className="small" href={to('runs', 'experiment', run.id)}>Evidence trail</a>
         </div>
         <AstraDetails run={run} />
@@ -69,7 +72,7 @@ export function ResultsPanel({ run, frameIndex }: { run?: Experiment; frameIndex
         {review?.note && <blockquote className="soft">{review.note}</blockquote>}
         <textarea className="input" aria-label="Human review note" placeholder="Add a correction, or explain the decision" value={note} onChange={event => setNote(event.target.value)} maxLength={4000} rows={2} />
         <div className="row wrap"><Button size="sm" icon={Check} disabled={busy} onClick={() => decide('accept')}>Accept</Button><Button size="sm" disabled={busy} onClick={() => decide('revise_context')}>Revise context</Button><Button size="sm" icon={X} disabled={busy} onClick={() => decide('reject')}>Reject</Button></div>
-        {review?.decision === 'accept' && <Button size="sm" icon={Save} disabled={busy} onClick={() => perform(async () => { const demo = await api<Demo>(`/episodes/${episode.id}/promote`, { name: `${run.name} / seed ${episode.scene.seed}` }); await refresh(); if (setup.demoIds.length < MAX_CONTEXT) change({ demoIds: [...setup.demoIds, demo.id] }); toast('Saved as a candidate demonstration and added to the context.'); })}>Save as demonstration</Button>}
+        {review?.decision === 'accept' && <Button size="sm" icon={Save} disabled={busy} onClick={() => perform(async () => { const demo = await api<Demo>(`/episodes/${episode.id}/promote`, { name: `${run.name} / seed ${episode.scene.seed}` }); await refresh(); const room = setup.demoIds.length < MAX_CONTEXT; if (room) change({ demoIds: [...setup.demoIds, demo.id] }); toast(room ? 'Saved as a candidate demonstration and added to the context.' : `Saved as a candidate demonstration. The context already holds ${MAX_CONTEXT}, so it was not added.`); })}>Save as demonstration</Button>}
       </section>}
       {camera && <CameraFrameDialog frame={camera} onClose={() => setCamera(undefined)} />}
     </div>

@@ -17,7 +17,7 @@ const columns = (used: Map<string, number>): Column<SceneRow>[] => [
       {row.revision > 1 && <CornerDownRight size={13} aria-hidden />}
       <div className="grow"><span className="row"><a className="row-link truncate" href={to('scenes', row.id)}>{row.name}</a>{row.revisions > 1 && <span className="num muted sc-rev">r{row.revision}{row.revision === 1 && ` of ${row.revisions}`}</span>}</span><p className="truncate" title={row.record.error || row.record.prompt}>{line(row)}</p></div>
     </div>) },
-  { key: 'outcome', header: 'Outcome', width: 126, render: row => <StatusBadge {...outcomeOf(row)} /> },
+  { key: 'outcome', header: 'Outcome', width: 158, render: row => <StatusBadge {...outcomeOf(row)} /> },
   { key: 'checks', header: 'Checks passed', width: 186, render: row => <Checks row={row} /> },
   { key: 'audit', header: 'Physics audit', width: 108, render: row => row.audit ? <span className="row" style={{ gap: 6 }}><StatusGlyph size={13} status={AUDIT[row.audit].status} />{AUDIT[row.audit].label}</span> : <span className="muted">{row.checks.length ? 'Not audited' : '—'}</span> },
   { key: 'model', header: 'Author and robot', width: 138, render: row => <div className="sc-two"><span className={row.record.model ? undefined : 'soft'}>{row.modelLabel}</span><span className="muted">{row.robot === NO_ROBOT ? 'Robot not recorded' : row.robot}</span></div> },

@@ -105,7 +105,7 @@ export default function DemonstrationsScreen() {
           {!(narrow && id) && <div className="dm-side"><DemoList demos={demos} openId={open?.id} /><ContextCard /></div>}
           {(!narrow || id) && <div className="dm-pane">{open ? <DemoDetail key={open.id} demo={open} onBack={narrow ? () => go('demonstrations') : undefined} /> : <NoDemo count={demos.length} />}</div>}
         </div>}
-      {authoring && <AuthorDemoDialog onClose={() => setAuthoring(false)} onSaved={() => { setAuthoring(false); toast('Demonstration recorded and saved.'); go('workspace'); }} />}
+      {authoring && <AuthorDemoDialog onClose={() => setAuthoring(false)} onSaved={() => { setAuthoring(false); go('workspace'); }} />}
     </Page>
   );
 }

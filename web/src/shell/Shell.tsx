@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState, type ReactNode } from 'react';
+import { Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUpRight, Loader2, Menu, Search } from 'lucide-react';
 import { Button, Loading, Notice, cx } from '../ui';
 import { bytes } from '../ui/format';
@@ -18,7 +18,7 @@ function Sidebar({ open, onClose, onSearch }: { open: boolean; onClose: () => vo
   const counts: Partial<Record<ScreenId, number | undefined>> = { demonstrations: data?.demos.length, experiments: data?.experiments.length, judges: data?.judges.length };
   return (
     <>
-      <aside className={cx('side', open && 'open')}>
+      <aside id="side" className={cx('side', open && 'open')}>
         <a className="side-brand" href={to('build')} onClick={onClose}><Mark /><span><strong>Robot Harness</strong><small>Studio</small></span></a>
         <button type="button" className="side-search" onClick={onSearch} aria-label="Find a screen or record"><Search size={14} /><span>Find anything</span><kbd>⌘K</kbd></button>
         <nav aria-label="Studio">
@@ -41,13 +41,13 @@ function Sidebar({ open, onClose, onSearch }: { open: boolean; onClose: () => vo
   );
 }
 
-function StatusBar() {
+function StatusBar({ inert }: { inert?: boolean }) {
   const { system, offline, setup } = useStudio();
   const running = system?.lanes.flatMap(lane => lane.running) ?? [];
   const waiting = system?.lanes.reduce((sum, lane) => sum + lane.waiting.length, 0) ?? 0;
   const runtime = system?.runtime;
   return (
-    <footer className="statusbar" aria-label="Runtime status">
+    <footer inert={inert} className="statusbar" aria-label="Runtime status">
       <span className={cx('lamp', offline ? 'down' : system ? 'up' : '')}><i />{offline ? 'Runtime not reachable' : system ? 'Local runtime' : 'Connecting'}</span>
       {runtime && <span className="num">v{system.version}{runtime.revision && ` · ${runtime.revision.slice(0, 7)}${runtime.dirty ? '+' : ''}`}</span>}
       {runtime?.mujoco && <span className="num hide-s">MuJoCo {runtime.mujoco}</span>}
@@ -68,17 +68,28 @@ export function Shell({ children }: { children: ReactNode }) {
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
   }, []);
+  // On a narrow window the sidebar lies over the page: the keyboard goes into it and comes back when it closes.
+  const opener = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const button = opener.current;
+    document.querySelector<HTMLElement>('#side a')?.focus();
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); setMenu(false); } };
+    const wide = matchMedia('(min-width: 721px)'), close = () => setMenu(false);
+    addEventListener('keydown', onKey); wide.addEventListener('change', close);
+    return () => { removeEventListener('keydown', onKey); wide.removeEventListener('change', close); requestAnimationFrame(() => { if (!document.querySelector('dialog[open]')) button?.focus(); }); };
+  }, [menu]);
   return (
     <div className="shell">
       <a className="skip" href="#main" onClick={event => { event.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
       <Sidebar open={menu} onClose={() => setMenu(false)} onSearch={() => { setMenu(false); setFinding(true); }} />
-      <button type="button" className="menu-btn" aria-label="Open menu" onClick={() => setMenu(true)}><Menu size={18} /></button>
-      <main id="main" tabIndex={-1}>
+      <button type="button" className="menu-btn" ref={opener} aria-label="Open menu" aria-expanded={menu} aria-controls="side" inert={menu} onClick={() => setMenu(true)}><Menu size={18} /></button>
+      <main id="main" tabIndex={-1} inert={menu}>
         {data ? <Suspense fallback={<Loading />}>{children}</Suspense>
           : offline ? <div className="connect"><Notice tone="fail" title="Could not reach the local runtime." actions={<Button size="sm" onClick={() => location.reload()}>Retry connection</Button>}>{offline}</Notice></div>
           : <Loading label="Connecting to the local runtime…" />}
       </main>
-      <StatusBar />
+      <StatusBar inert={menu} />
       {finding && data && <CommandMenu onClose={() => setFinding(false)} />}
     </div>
   );

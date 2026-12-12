@@ -137,11 +137,13 @@ function CaseView({ entry, cases, judge, hide, onHide, draft, onDraft, working, 
             const outcome = evaluation.outcomes.find(entry => entry.id === requirement.id);
             const mine = item.labels.find(label => label.id === requirement.id);
             const verdict = outcome?.status ?? 'unknown';
+            const draftHere = value.status !== (mine?.status ?? '') || value.note !== (mine?.note ?? '');
             return (
               <li key={requirement.id}>
                 <div><strong>{name}</strong>{!requirement.required && <small className="muted"> optional</small>}<p className="hint">{requirement.definition}</p></div>
                 <Segmented<Verdict | ''> block size="sm" label={`Your judgment: ${name}`} items={CHOICES.map(choice => ({ ...choice, disabled: working }))} value={value.status} onChange={status => set(requirement.id, { status })} />
                 <input className="input" aria-label={`What you observed: ${name}`} placeholder="What did you observe?" maxLength={2000} disabled={working} value={value.note} onChange={event => set(requirement.id, { note: event.target.value })} />
+                {draftHere && <button type="button" className="btn link sm jd-undo" disabled={working} onClick={event => { event.currentTarget.closest('li')?.querySelector<HTMLElement>('[role=radio][tabindex="0"]')?.focus(); set(requirement.id, { status: mine?.status ?? '', note: mine?.note ?? '' }); }}>{mine ? 'Back to the saved label' : 'Clear'}</button>}
                 {(!hide || mine) && <div className="jd-verdict">
                   <StatusGlyph status={verdict} size={14} />
                   <div><span><strong>Judge: {statusLabel(verdict).toLowerCase()}</strong>{mine && mine.status !== 'unknown' && <Badge tone={mine.status === verdict ? 'neutral' : 'warn'}>{mine.status === verdict ? 'agrees with you' : 'disagrees with you'}</Badge>}</span>

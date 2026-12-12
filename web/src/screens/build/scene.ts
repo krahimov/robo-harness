@@ -63,6 +63,9 @@ export const authorOption = (status: AuthorStatus | undefined, id: AuthorProvide
 export const authorName = (scene: SceneRecord) => (scene.model && (scene.source === 'claude' || scene.source === 'astra') ? modelName(scene.model) : scene.source === 'claude' ? 'Claude' : scene.source === 'astra' ? 'GPT Astra' : 'Studio');
 export const requestName = (scene: SceneRecord) => (scene.source === 'manual' ? 'Your edit' : scene.source === 'template' ? 'Built-in example' : scene.source === 'imported' ? 'Imported package' : 'You');
 
+/** Where the checks of a scene come from, apart from the physics checks the studio adds to all of them. */
+export const originOf = (scene: SceneRecord) => (scene.builder === 'code' ? (scene.source === 'template' ? 'part of the example' : 'written by the scene’s author') : scene.task_id ? 'from the saved task' : 'built into the studio');
+
 /** One badge for a scene: what it is doing, or how its checks ended. `ready` alone would hide a failed check. */
 export function sceneState(scene: SceneRecord): { tone: Tone; label: string } {
   if (scene.status === 'running') return { tone: 'run', label: 'Building' };

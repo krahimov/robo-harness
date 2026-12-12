@@ -1,24 +1,23 @@
 /** Write a protocol. The right side shows what will be hashed, from the server, before anything is saved. */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Microscope, Plus, X } from 'lucide-react';
 import { Button, Card, Field, IconButton, Loading, More, Notice, useToast } from '../../ui';
-import { embodimentName } from '../../ui/format';
+import { adapterName, embodimentName } from '../../ui/format';
 import { api, type Demo, type Scene } from '../../types';
+import { seedSpan } from '../../studio/comparisons';
+import { HIGHEST_SEED, useUnusedSeed } from '../../studio/seeds';
 import { MAX_CONTEXT, useRecords, useStudio } from '../../studio/store';
 import { AuthorDemoDialog } from '../../dialogs/AuthorDemoDialog';
 import { Page } from '../../shell/Page';
-import { go, to } from '../../shell/router';
+import { go, ifStillHere, to } from '../../shell/router';
 import { Limits, ProtocolReceipt, Spans, Warnings } from './parts';
-import { FURTHER_ATTEMPTS, PHASE_NAMES, PHASE_PURPOSE, PHASES, seedSpan, type PhaseId, type Preview, type Study } from './studies';
+import { FURTHER_ATTEMPTS, PHASE_NAMES, PHASE_PURPOSE, PHASES, type PhaseId, type Preview, type Study } from './studies';
 
 type ArmDraft = { key: number; name: string; adapter: string; context_strategy: 'uniform' | 'contact_aware'; demo_ids: string[] };
 const MAX_ARMS = 4;
-const HIGHEST_SEED = 2 ** 31 - 100;
 const COMPILED = new Set(['policy_v2', 'hybrid_v2']);
 const robotOf = (scene: Scene) => scene.embodiment || 'cartesian-gripper-v1';
 
-/** The first round thousand above every seed this studio has recorded with, so the starts are new. */
-function unusedSeed(used: number[]) { const top = Math.max(0, ...used.filter(seed => seed < HIGHEST_SEED - 10_000)); return (Math.floor(top / 1000) + 1) * 1000; }
 
 export function NewStudy() {
   const data = useRecords();
@@ -46,7 +45,7 @@ export function NewStudy() {
   const [authoring, setAuthoring] = useState(false);
   const [checked, setChecked] = useState<{ body: string; preview?: Preview; problem?: string }>();
 
-  const free = useMemo(() => unusedSeed([...data.demos.map(demo => demo.scene.seed), ...data.experiments.map(run => run.scene.seed + run.episodes)]), [data]);
+  const free = useUnusedSeed();
   const first = PHASES.reduce((all, phase, index) => { const before = PHASES[index - 1]; return { ...all, [phase]: starts[phase] ?? (before ? all[before] + sizes[before] * FURTHER_ATTEMPTS[before] : free) }; }, {} as Record<PhaseId, number>);
   const models = data.adapters.filter(adapter => adapter.type === 'model' && adapter.supports_comparisons !== false);
   const edit = (key: number, patch: Partial<ArmDraft>) => setArms(current => current.map(arm => (arm.key === key ? { ...arm, ...patch } : arm)));
@@ -75,9 +74,10 @@ export function NewStudy() {
   const current = checked?.body === body ? checked : undefined;
   const preview = current?.preview;
   const register = () => perform(async () => {
+    const still = ifStillHere();
     const study = await api<Study>('/studies', { ...JSON.parse(body), expected_sha256: preview!.protocol_sha256 });
     toast('Protocol registered. It cannot be changed from here on.');
-    go('studies', study.id);
+    still(() => go('studies', study.id));
   });
   const toggle = (arm: ArmDraft, demo: Demo) => edit(arm.key, { demo_ids: arm.demo_ids.includes(demo.id) ? arm.demo_ids.filter(id => id !== demo.id) : [...arm.demo_ids, demo.id] });
 
@@ -113,7 +113,7 @@ export function NewStudy() {
                   <legend className="sr-only">Arm {index + 1}</legend>
                   <div className="row"><input className="input" aria-label={`Name of arm ${index + 1}`} maxLength={60} value={arm.name} onChange={event => edit(arm.key, { name: event.target.value })} />{arms.length > 2 && <IconButton icon={X} label={`Remove arm ${index + 1}`} onClick={() => { const left = arms.filter(item => item.key !== arm.key); setArms(left); if (reference === arm.key) setReference(left[0].key); }} />}</div>
                   <label className="check"><input type="radio" name="reference" checked={reference === arm.key} onChange={() => setReference(arm.key)} /><span>Reference arm</span></label>
-                  <Field label="Adapter" hint={arm.adapter === 'replay' ? 'Repeats the demonstration that starts nearest. A baseline, not learning.' : undefined}><select value={arm.adapter} onChange={event => edit(arm.key, { adapter: event.target.value })}>{models.map(model => <option key={model.id} value={model.id} disabled={!model.ready}>{model.name}{!model.ready && ' (not connected)'}</option>)}</select></Field>
+                  <Field label="Adapter" hint={arm.adapter === 'replay' ? 'Repeats the demonstration that starts nearest. A baseline, not learning.' : undefined}><select value={arm.adapter} onChange={event => edit(arm.key, { adapter: event.target.value })}>{models.map(model => <option key={model.id} value={model.id} disabled={!model.ready}>{model.id === 'replay' ? adapterName(model.id) : model.name}{!model.ready && ' (not connected)'}</option>)}</select></Field>
                   {COMPILED.has(arm.adapter) && <Field label="Context compiler"><select value={arm.context_strategy} onChange={event => edit(arm.key, { context_strategy: event.target.value as ArmDraft['context_strategy'] })}><option value="uniform">Uniform frame sampling</option><option value="contact_aware">Contact-aware keyframes</option></select></Field>}
                   <div className="st-pick" role="group" aria-label={`Demonstrations in context of arm ${index + 1}`}>
                     <span className="field-label">Demonstrations in context<span className="num">{arm.demo_ids.length}</span></span>

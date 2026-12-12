@@ -16,7 +16,7 @@ export type SceneRow = {
 };
 
 export const PHYSICS = ['physics_actuators_only', 'physics_no_penetration'];
-/** Checks the studio measures itself. The others are written by the scene's author. */
+/** Checks the studio measures on every scene. `originOf` says where the others come from. */
 export const HARNESS = ['simulation_stable', 'motion_executed', ...PHYSICS];
 
 const ROBOTS: Record<string, string> = { franka_emika_panda: 'Franka Panda', unitree_g1: 'Unitree G1', unitree_go2: 'Unitree Go2' };
@@ -46,7 +46,8 @@ function lengthOf(scene: SceneRecord) {
   return match ? { frames: +match[1], seconds: +match[2] } : null;
 }
 
-export const NO_MODEL = 'template';
+/** Scenes that no model wrote, by how they were made. */
+const MADE: Record<string, string> = { template: 'Built-in template', manual: 'Edited by hand', imported: 'Imported' };
 export function toRows(scenes: SceneRecord[]): SceneRow[] {
   const groups = new Map<string, SceneRecord[]>();
   for (const scene of scenes) { const root = scene.root_id || scene.id; groups.set(root, [...(groups.get(root) ?? []), scene]); }
@@ -55,11 +56,11 @@ export function toRows(scenes: SceneRecord[]): SceneRow[] {
     const root = record.root_id || record.id, group = groups.get(root)!;
     const checks = distinct(record.verification?.outcomes ?? []).map(({ id, status }) => ({ id, status }));
     const status = record.verification?.status;
-    const modelLabel = record.model ? modelName(record.model) : 'Built-in template';
+    const modelLabel = record.model ? modelName(record.model) : MADE[record.source ?? ''] ?? 'Not recorded';
     const robot = robotOf(record);
     return {
       id: record.id, record, name: record.name, createdAt: record.created_at, status: record.status, verdict: !status ? 'none' : status === 'pass' || status === 'fail' ? status : 'review',
-      model: record.model ?? NO_MODEL, modelLabel, robot, checks, passed: checks.filter(check => check.status === 'pass').length, audit: auditOf(checks), length: lengthOf(record),
+      model: record.model ?? record.source ?? 'unknown', modelLabel, robot, checks, passed: checks.filter(check => check.status === 'pass').length, audit: auditOf(checks), length: lengthOf(record),
       root, revision: group.indexOf(record) + 1, revisions: group.length,
       search: [record.name, record.prompt, record.error, modelLabel, robot, record.id, ...checks.filter(check => check.status !== 'pass').map(check => `${check.id} ${checkLabel(check.id)}`)].join('\n').toLowerCase(),
     };
@@ -89,9 +90,9 @@ export function arrange(rows: SceneRow[], sort: Sort): SceneRow[] {
 export const isOpen = (status: string) => status === 'queued' || status === 'running';
 /** One word for the row: what happened to the scene, then what the checks said. */
 export function outcomeOf(row: SceneRow): { status: string; label: string } {
-  if (row.status === 'failed') return { status: 'failed', label: 'Not generated' };
-  if (row.status !== 'ready') return { status: row.status, label: ({ draft: 'Draft', queued: 'Queued', running: 'Running', interrupted: 'Interrupted', cancelled: 'Cancelled' } as Record<string, string>)[row.status] ?? humanize(row.status) };
-  return row.verdict === 'pass' ? { status: 'pass', label: 'Passed' } : row.verdict === 'fail' ? { status: 'fail', label: 'Check failed' } : row.verdict === 'review' ? { status: 'unknown', label: 'Needs review' } : { status: 'pending', label: 'Not checked' };
+  if (row.status === 'failed') return { status: 'failed', label: 'Failed' };
+  if (row.status !== 'ready') return { status: row.status, label: ({ draft: 'Draft', queued: 'Queued', running: 'Building', interrupted: 'Interrupted', cancelled: 'Cancelled' } as Record<string, string>)[row.status] ?? humanize(row.status) };
+  return row.verdict === 'pass' ? { status: 'pass', label: 'Checks passed' } : row.verdict === 'fail' ? { status: 'fail', label: 'Checks failed' } : row.verdict === 'review' ? { status: 'unknown', label: 'Checks need review' } : { status: 'pending', label: 'Not checked' };
 }
 export const AUDIT: Record<Exclude<Audit, null>, { label: string; status: string }> = {
   clean: { label: 'Clean', status: 'pass' }, overlap: { label: 'Overlap', status: 'fail' }, writes: { label: 'State writes', status: 'fail' }, unknown: { label: 'Unknown', status: 'unknown' },

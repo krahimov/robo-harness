@@ -20,15 +20,15 @@ export default function CompareScreen() {
 type Origin = 'all' | 'own' | 'study';
 
 function ComparisonList() {
-  const { value, error, reload } = useLoad<Comparison[]>('/comparisons');
+  const { value, error, reload, poll } = useLoad<Comparison[]>('/comparisons');
   const [origin, setOrigin] = useState<Origin>('all');
   const [text, setText] = useState('');
   const running = value?.some(item => item.status === 'running');
   useEffect(() => {
     if (!running) return;
-    const timer = setInterval(() => { if (!document.hidden) reload(); }, 2000);
+    const timer = setInterval(() => { if (!document.hidden) poll(); }, 2000);
     return () => clearInterval(timer);
-  }, [running, reload]);
+  }, [running, poll]);
   const all = value ?? [], studies = all.filter(item => item.study_id).length;
   const words = text.trim().toLowerCase().split(/\s+/);
   const rows = all.filter(item => (origin === 'all' || (origin === 'study') === !!item.study_id) && words.every(word => [item.name, item.status, ...item.conditions.flatMap(condition => [condition.name, adapterName(condition.adapter)])].join(' ').toLowerCase().includes(word)));
