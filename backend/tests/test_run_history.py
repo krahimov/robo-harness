@@ -10,6 +10,7 @@ from studio import author_providers, provenance, storage
 from studio.comparisons import interval
 from studio.provenance import without_host_paths
 from studio.run_history import _lane
+from studio.teacher_student import checkpoint_folder
 
 
 @pytest.fixture
@@ -87,6 +88,44 @@ def test_teacher_student_counts_are_recounted_from_the_seeds(client):
     numbers = {n["label"]: n for n in trace["numbers"]}
     assert numbers["Iteration 1, held-out passes"]["matches"] is True
     assert numbers["Open-loop replay, held-out passes"]["matches"] is False
+
+
+def test_checkpoint_files_are_found_and_their_training_set_is_checked(client, tmp_path):
+    run = storage.save("teacher_student_run", {"name": "Run", "status": "completed"})
+    for index, (kind, manifest) in enumerate((("code_scene", "policy.json"), ("fixture", "manifest.json"))):
+        policy = storage.save("student_policy", {"name": f"Policy {index}", "run_id": run["id"], "iteration": index, "kind": kind, "dataset_sha256": hashlib.sha256(b"data").hexdigest() if index else "0" * 64})
+        folder = checkpoint_folder(policy)
+        folder.mkdir(parents=True)
+        (folder / manifest).write_text("{}")
+        (folder / "dataset.zip").write_bytes(b"data")
+    trace = client.get(f"/api/runs/teacher-student/{run['id']}").json()
+    assert {file["path"].rsplit("/", 1)[1] for file in trace["files"] if file["exists"]} == {"policy.json", "manifest.json", "dataset.zip"}
+    assert [check["ok"] for check in trace["checks"]] == [False, True]
+
+
+def test_a_study_is_listed_with_its_phases_and_digests(client):
+    bootstrap = client.get("/api/bootstrap").json()
+    first = bootstrap["demos"][0]["id"]
+    second = client.post("/api/demos", json={"name": "Second start", "scene": {"seed": 17, "cube_x": -.29}}).json()["id"]
+    study = client.post("/api/studies", json={"name": "Study", "question": "Does it help?", "judge_id": bootstrap["judges"][0]["id"],
+        "arms": [{"name": "One", "demo_ids": [first]}, {"name": "Two", "demo_ids": [first, second]}], "scene": {"variation": .02}, "horizon_steps": 190,
+        "phases": {"qualify": {"episodes": 1, "first_seed": 1000}, "pilot": {"episodes": 1, "first_seed": 2000}, "confirm": {"episodes": 1, "first_seed": 3000}}}).json()
+    row = next(r for r in client.get("/api/runs").json() if r["kind"] == "study")
+    assert row["status"] == "open" and row["note"] == "Qualify can start" and row["verdict"] is None and row["runtime"] == provenance.runtime_stamp()
+    for phase in ("qualify", "pilot", "confirm"):
+        assert client.post(f"/api/studies/{study['id']}/phases/{phase}/start").status_code == 202
+        until = time.monotonic() + 20
+        while client.get(f"/api/studies/{study['id']}").json()["status"] == "running" and time.monotonic() < until:
+            time.sleep(.02)
+    client.post(f"/api/studies/{study['id']}/lock")
+    rows = client.get("/api/runs").json()
+    row = next(r for r in rows if r["kind"] == "study")
+    assert row["status"] == "locked" and row["verdict"] == "Two: no difference shown" and [len(arm["cells"]) for arm in row["arms"]] == [1, 1]
+    assert [r["parent"] for r in rows if r["kind"] == "comparison"] == [{"kind": "study", "id": study["id"]}] * 3
+    trace = client.get(f"/api/runs/study/{study['id']}").json()
+    assert [check["ok"] for check in trace["checks"]] == [True, True]
+    assert [r["role"] for r in trace["records"] if r["kind"] == "comparison"] == ["Qualify, attempt 1", "Pilot, attempt 1", "Confirm, attempt 1"]
+    assert all(n["matches"] for n in trace["numbers"] if n["reported"] is not None) and all(file["exists"] for file in trace["files"])
 
 
 def test_unknown_runs_are_404(client):

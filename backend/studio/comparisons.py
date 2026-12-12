@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import Field, model_validator
 
 from studio import storage as db
+from studio.provenance import without_host_paths
 from studio.schemas import ExperimentCreate, Scene, StrictModel
 
 router = APIRouter(prefix="/api/comparisons")
@@ -76,7 +77,7 @@ def comparison_detail(id):
             attempts.append({"seed": episode["scene"]["seed"], "status": status,
                 "episode_id": episode["id"], "evaluation_id": evaluation_id})
         resolved = counts["pass"] + counts["fail"]
-        rows.append({**condition, "status": experiment["status"], "error": experiment.get("error"),
+        rows.append({**condition, "status": experiment["status"], "error": without_host_paths(experiment.get("error")),
             "counts": counts, "recorded": len(attempts), "planned": comparison["episodes"],
             "resolved": resolved, "unresolved": len(attempts)-resolved,
             "success_rate": counts["pass"]/resolved if resolved else None,

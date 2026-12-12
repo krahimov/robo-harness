@@ -12,12 +12,14 @@ from fastapi import APIRouter, HTTPException
 
 from studio import storage as db
 from studio.comparisons import interval
+from studio import studies
 from studio.provenance import file_entry, machine, runtime_stamp, without_host_paths
 
 router = APIRouter(prefix="/api")
 
-KINDS = {"experiment": "experiment", "comparison": "comparison", "teacher-student": "teacher_student_run", "scene": "scene"}
+KINDS = {"experiment": "experiment", "comparison": "comparison", "teacher-student": "teacher_student_run", "scene": "scene", "study": "study"}
 CELL = {"pass", "fail", "unknown", "error", "pending"}
+WITHHELD = "This is the confirm phase of a study. Its verdicts are shown when every attempt has finished."
 
 
 def _seconds(start: str | None, end: str | None) -> float | None:
@@ -37,6 +39,7 @@ def _row(kind: str, record: dict[str, Any], **extra: Any) -> dict[str, Any]:
         "name": record.get("name") or "Untitled",
         "status": record.get("status", "unknown"),
         "created_at": record["created_at"],
+        "started_at": started,
         "finished_at": record.get("finished_at"),
         # Runs stored before `started_at` existed only know when they were queued, so their time includes the wait.
         "seconds": _seconds(started or record["created_at"], record.get("finished_at")),
@@ -52,6 +55,7 @@ def _row(kind: str, record: dict[str, Any], **extra: Any) -> dict[str, Any]:
         "verdict": None,
         "parent": None,
         "note": None,
+        "withheld": False,
         **extra,
     }
 
@@ -86,8 +90,19 @@ def _best_holdout(run: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _experiment_row(record, episodes, evaluations):
+def _confirm_in_progress(comparison, experiments: dict[str, dict[str, Any]]) -> set[str]:
+    """Runs of a study's confirm phase that has not ended. A study shows no verdict before then, so neither does this list."""
+    ids = {c["experiment_id"] for c in comparison.get("conditions") or []}
+    waiting = any(experiments.get(id, {}).get("status") in {"queued", "running"} for id in ids)
+    return ids if comparison.get("study_phase") == "confirm" and waiting else set()
+
+
+def _experiment_row(record, episodes, evaluations, withheld=False):
     cells = _episode_cells(episodes, evaluations)
+    if withheld:
+        cells = [{**cell, "status": "pending", "evaluation_id": None} for cell in cells]
+        return _row("experiment", record, method=record.get("adapter"), planned=record.get("episodes"), cells=cells, withheld=True,
+            parent={"kind": "comparison", "id": record["comparison_id"]}, note=WITHHELD)
     return _row("experiment", record, method=record.get("adapter"), planned=record.get("episodes"), cells=cells, **_tally(cells),
         parent={"kind": "comparison", "id": record["comparison_id"]} if record.get("comparison_id") else None,
         note=(record.get("task") or {}).get("name"))
@@ -99,7 +114,9 @@ def _comparison_row(record, experiments):
     status = next((s for s in ("running", "queued", "failed", "interrupted", "cancelled") if s in states), "completed" if conditions else "interrupted")
     finished = [c.get("finished_at") for c in conditions]
     return _row("comparison", {**record, "status": status, "finished_at": max(finished) if finished and all(finished) else None},
-        planned=record.get("episodes"), note=f"{len(conditions)} conditions on the same {record.get('episodes')} seeds",
+        parent={"kind": "study", "id": record["study_id"]} if record.get("study_id") else None,
+        withheld=any(c["withheld"] for c in conditions),
+        planned=record.get("episodes"), note=WITHHELD if any(c["withheld"] for c in conditions) else f"{len(conditions)} conditions on the same {record.get('episodes')} seeds",
         arms=[{"name": c["name"], "experiment_id": c["experiment_id"], **{k: experiments[c["experiment_id"]][k] for k in ("method", "passes", "resolved", "ci95", "cells")}}
             for c in record.get("conditions") or [] if c.get("experiment_id") in experiments])
 
@@ -123,6 +140,21 @@ def _scene_row(record):
         parent={"kind": "scene", "id": record["parent_id"]} if record.get("parent_id") else None)
 
 
+def _study_row(view):
+    """A study from `studies.study_view`. Its verdicts are listed only once the confirm phase has finished."""
+    confirm = view["phases"][-1]
+    last = confirm["attempts"][-1] if confirm["attempts"] else None
+    result = view["result"]
+    running = next((p for p in view["phases"] if p["state"] == "running"), None)
+    note = f"{running['title']} is running" if running else view["ended_because"] or (f"{view['next_phase'].capitalize()} can start" if view["next_phase"] else None)
+    # No duration: the time between two phases is a person thinking, not work.
+    return _row("study", {**view, "finished_at": view["lock"]["locked_at"] or (last or {}).get("finished_at")}, seconds=None, seconds_include_queue=False,
+        planned=confirm["episodes_per_arm"], note=note, verdict=", ".join(f"{arm['name']}: {arm['decision'].replace('_', ' ')}" for arm in result["arms"] if arm["decision"]) if result else None,
+        arms=[{"name": arm["name"], "experiment_id": arm["experiment_id"], "method": arm["adapter"], **{key: arm[key] for key in ("passes", "resolved", "ci95")},
+            "cells": [{"key": str(index + 1), **{key: cell[key] for key in ("seed", "status", "episode_id", "evaluation_id")}} for index, cell in enumerate(arm["cells"])]}
+            for arm in (last or {}).get("arms") or []] if result else [])
+
+
 def _by_experiment(episodes):
     grouped: dict[str, list[dict[str, Any]]] = {}
     for episode in episodes:
@@ -135,10 +167,14 @@ def list_runs():
     """Newest first. Scene builds are included because most failures in this studio happen there."""
     evaluations = {e["id"]: e for e in db.all_records("evaluation")}
     grouped = _by_experiment(db.all_records("episode"))
-    experiments = {e["id"]: _experiment_row(e, grouped.get(e["id"], []), evaluations) for e in db.all_records("experiment")}
+    stored = {e["id"]: e for e in db.all_records("experiment")}
+    comparisons = db.all_records("comparison")
+    hidden = {id for c in comparisons for id in _confirm_in_progress(c, stored)}
+    experiments = {id: _experiment_row(e, grouped.get(id, []), evaluations, id in hidden) for id, e in stored.items()}
     rows = [*experiments.values(),
-        *(_comparison_row(c, experiments) for c in db.all_records("comparison")),
+        *(_comparison_row(c, experiments) for c in comparisons),
         *(_teacher_row(r) for r in db.all_records("teacher_student_run")),
+        *(_study_row(s) for s in studies.list_studies_view()),
         *(_scene_row(s) for s in db.all_records("scene") if s["status"] != "draft")]
     return sorted(rows, key=lambda row: row["created_at"], reverse=True)
 
@@ -213,9 +249,13 @@ def _trace_teacher(record):
     for policy in sorted((p for p in db.all_records("student_policy") if p.get("run_id") == record["id"]), key=lambda p: p.get("iteration", 0)):
         records.append(_record(f"Checkpoint, iteration {policy.get('iteration')}", "student_policy", policy))
         folder = checkpoint_folder(policy)
-        for name, role in (("dataset.zip", "Training set"), ("weights.npz", "Weights"), ("policy.json", "Checkpoint manifest")):
+        manifest = "policy.json" if policy.get("kind") == "code_scene" else "manifest.json"
+        for name, role in (("dataset.zip", "Training set"), ("weights.npz", "Weights"), (manifest, "Checkpoint manifest")):
             entry = file_entry(folder.parent, f"{folder.name}/{name}", f"{role}, iteration {policy.get('iteration')}", {"kind": "student_policy", "id": policy["id"]})
             files.append({**entry, "path": f"policies/{folder.name}/{name}"})
+            if name == "dataset.zip" and entry["exists"] and policy.get("dataset_sha256"):
+                checks.append({"label": f"Training set of {policy['name']}", "ok": entry["sha256"] == policy["dataset_sha256"], "recorded": policy["dataset_sha256"],
+                    "recomputed": entry["sha256"], "note": "Digest of dataset.zip, taken again from the file."})
         checks += _checks(policy, f"iteration {policy.get('iteration')}", folder)
     baselines = record.get("baselines") or {}
     numbers = []
@@ -248,6 +288,32 @@ def _trace_scene(record):
     return records, files, numbers
 
 
+def _trace_study(view):
+    """The phases as comparisons, the recordings under the confirm phase, and both digests taken again."""
+    protocol, lock = view["protocol"], view["lock"]
+    records = [_record("Study", "study", view), {"role": "Judge version", "kind": "judge", "id": protocol["judge"]["id"], "label": f"{protocol['judge']['name']} v{protocol['judge']['version']}", "created_at": None}]
+    demos = {demo["id"]: demo for arm in protocol["arms"] for demo in arm["demonstrations"]}
+    records += [{"role": "Demonstration in context", "kind": "demo", "id": demo["id"], "label": demo["name"], "created_at": None} for demo in demos.values()]
+    files = [file for id in demos for file in _artifact(db.get("demo", id)["artifact_id"], "Demonstration recording", "demo", id)]
+    checks = [{"label": "Study protocol", "ok": view["protocol_matches"], "recorded": view["protocol_sha256"], "recomputed": studies.digest(protocol), "note": "Digest of the protocol, taken when the study was created."}]
+    numbers = []
+    for phase in view["phases"]:
+        records += [{"role": f"{phase['title']}, attempt {attempt['attempt']}", "kind": "comparison", "id": attempt["comparison_id"], "label": attempt["status"], "created_at": attempt["started_at"]}
+            for attempt in phase["attempts"] if attempt["comparison_id"]]
+    if view["result"]:
+        reported = {arm["name"]: arm for arm in view["result"]["arms"]}
+        for arm in view["phases"][-1]["attempts"][-1]["arms"] or []:
+            part_records, part_files, part_numbers = _trace_experiment(db.get("experiment", arm["experiment_id"]))
+            records += [{**record, "role": f"{arm['name']}: {record['role'].lower()}"} for record in part_records if record["kind"] in {"experiment", "episode", "evaluation"}]
+            files += [file for file in part_files if file["path"] not in {known["path"] for known in files}]
+            for number, key in zip(part_numbers, ("passes", "resolved", None)):
+                value = reported[arm["name"]][key] if key else None
+                numbers.append({**number, "label": f"Confirm, {arm['name']}: {number['label'].lower()}", "reported": value, "matches": value == number["value"] if key else None})
+    if lock["sha256"]:
+        checks.append({"label": "Locked result", "ok": lock["matches"], "recorded": lock["sha256"], "recomputed": studies.digest(lock["snapshot"]), "note": "Digest of the snapshot, taken when the study was locked."})
+    return records, files, numbers, checks
+
+
 @router.get("/runs/{kind}/{id}")
 def run_trace(kind: str, id: str):
     """Where one run's numbers come from: stored records, evidence files with their hashes, and recomputed counts."""
@@ -257,22 +323,33 @@ def run_trace(kind: str, id: str):
     checks: list[dict[str, Any]] = []
     if kind == "experiment":
         evaluations = {e["id"]: e for e in db.all_records("evaluation")}
-        row = _experiment_row(record, [e for e in db.all_records("episode") if e["experiment_id"] == id], evaluations)
+        parent = db.get("comparison", record["comparison_id"]) if record.get("comparison_id") else {}
+        hidden = _confirm_in_progress(parent, {c["experiment_id"]: db.get("experiment", c["experiment_id"]) for c in parent.get("conditions") or []})
+        row = _experiment_row(record, [e for e in db.all_records("episode") if e["experiment_id"] == id], evaluations, id in hidden)
         records, files, numbers = _trace_experiment(record)
+        if id in hidden:
+            records, numbers = [r for r in records if r["kind"] != "evaluation"], []
     elif kind == "comparison":
         evaluations = {e["id"]: e for e in db.all_records("evaluation")}
         grouped = _by_experiment(db.all_records("episode"))
         members = [db.get("experiment", c["experiment_id"]) for c in record.get("conditions") or []]
-        row = _comparison_row(record, {m["id"]: _experiment_row(m, grouped.get(m["id"], []), evaluations) for m in members})
+        hidden = _confirm_in_progress(record, {m["id"]: m for m in members})
+        row = _comparison_row(record, {m["id"]: _experiment_row(m, grouped.get(m["id"], []), evaluations, m["id"] in hidden) for m in members})
         records, files, numbers = [_record("Comparison", "comparison", record)], [], []
         for condition, member in zip(record.get("conditions") or [], members):
             part_records, part_files, part_numbers = _trace_experiment(member)
             records += part_records
             files += [file for file in part_files if file["path"] not in {known["path"] for known in files}]
             numbers += [{**number, "label": f"{condition['name']}: {number['label'].lower()}"} for number in part_numbers]
+        if hidden:
+            records, numbers = [r for r in records if r["kind"] != "evaluation"], []
     elif kind == "teacher-student":
         row = _teacher_row(record)
         records, files, numbers, checks = _trace_teacher(record)
+    elif kind == "study":
+        view = studies.study_view(record, studies.Evidence())
+        row = _study_row(view)
+        records, files, numbers, checks = _trace_study(view)
     else:
         row = _scene_row(record)
         records, files, numbers = _trace_scene(record)

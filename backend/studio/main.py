@@ -15,7 +15,7 @@ from studio.adapters.simulation import Simulator, make_simulator, default_waypoi
 from studio.adapters.world import make_world
 from studio.adapters.models import ReplayModel, HTTPModel, build_model, adapter_statuses
 from studio.judges import DEFAULT_RUBRIC, evaluate, rendered_frames, judge_connection, judge_connections
-from studio import authoring_api, comparisons, judge_lab_api, task_api, assets, blender_adapter, blender_render, scene_packages, robot_visuals, audit, dataset_export, teacher_student, real_ingest, model_layout, run_history
+from studio import authoring_api, comparisons, judge_lab_api, task_api, assets, blender_adapter, blender_render, scene_packages, robot_visuals, audit, dataset_export, teacher_student, real_ingest, model_layout, run_history, studies
 from studio.schemas import task_for_scene
 from studio import calibration_sets
 
@@ -85,6 +85,7 @@ app.include_router(blender_render.router)
 app.include_router(real_ingest.router)
 app.include_router(model_layout.router)
 app.include_router(run_history.router)
+app.include_router(studies.router)
 
 
 @app.middleware("http")
