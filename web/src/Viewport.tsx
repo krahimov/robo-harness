@@ -1,9 +1,11 @@
-import {useEffect, useId, useRef, useState} from 'react';
+import {type RefObject, useEffect, useId, useRef, useState} from 'react';
 import * as THREE from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {TransformControls} from 'three/addons/controls/TransformControls.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {Maximize2, Scan, RotateCcw, Move, LockKeyhole, Eye} from 'lucide-react';
+import {Maximize2, Layers, RotateCcw, Move, LockKeyhole, X} from 'lucide-react';
+import {Switch} from './Studio';
+import {landmarks,projectLabels} from './landmarks';
 import type {Frame,MeshAssetData} from './types';
 import './viewport-editing.css';
 
@@ -35,6 +37,8 @@ type ViewportProps = {
   meshLibrary?:Record<string,MeshAssetData>;
   sceneKey?:string;
   compact?:boolean;
+  cameraRef?:RefObject<HTMLCanvasElement|null>;
+  frames?:Frame[];
   objects?:EditableSceneObject[];
   selectedObjectId?:string|null;
   onSelectObject?:(id:string|null)=>void;
@@ -44,17 +48,7 @@ type ViewportProps = {
 };
 
 const isWorldScale=(embodiment?:string)=>embodiment==='code-world-v1'||embodiment==='unitree-g1-humanoid-v1'||embodiment==='unitree-go2-quadruped-v1'||embodiment==='franka-freeform-v1'||embodiment==='general-world-v1';
-const embodimentBadge=(embodiment?:string)=>{
-  if(embodiment==='code-world-v1')return 'CODE-NATIVE MUJOCO';
-  if(embodiment==='unitree-g1-humanoid-v1')return 'UNITREE G1 HUMANOID';
-  if(embodiment==='unitree-go2-quadruped-v1')return 'UNITREE GO2 QUADRUPED';
-  if(embodiment==='franka-freeform-v1')return 'FRANKA PANDA · CODE WORLD';
-  if(embodiment==='general-world-v1')return 'GENERAL 3D WORLD';
-  if(embodiment==='franka-panda-v1')return 'FRANKA PANDA';
-  return 'CARTESIAN GRIPPER';
-};
-
-export default function Viewport({frame,meshLibrary,sceneKey,compact=false,objects=[],selectedObjectId=null,onSelectObject,onMoveObject,editing=false,disabled=false}:ViewportProps) {
+export default function Viewport({frame,frames,cameraRef,meshLibrary,sceneKey,compact=false,objects=[],selectedObjectId=null,onSelectObject,onMoveObject,editing=false,disabled=false}:ViewportProps) {
   const host=useRef<HTMLDivElement>(null);
   const update=useRef<(frame?:Frame)=>void>(()=>{});
   const syncEditing=useRef<()=>void>(()=>{});
@@ -62,11 +56,22 @@ export default function Viewport({frame,meshLibrary,sceneKey,compact=false,objec
   const latest=useRef({objects,selectedObjectId,onSelectObject,onMoveObject,editing,disabled,meshLibrary,sceneKey});
   latest.current={objects,selectedObjectId,onSelectObject,onMoveObject,editing,disabled,meshLibrary,sceneKey};
   const [failure,setFailure]=useState('');
+  const labels=useRef<HTMLDivElement>(null);
+  const [view,setView]=useState<'orbit'|'top'|'robot'>('orbit');
+  const [panel,setPanel]=useState(false);
+  const [layers,setLayers]=useState({grid:true,labels:true,path:true,shadows:true});
+  const display=useRef({layers,panel,frames,cameraRef});
+  display.current={layers,panel,frames,cameraRef};
+  const redraw=useRef(true);
+  const robotView=view==='robot';
   // Robot view: look through the scene's `robot_view` camera (the robot's own eyes) instead of the free camera.
-  const [robotView,setRobotView]=useState(false);
+
   const robotViewOn=useRef(false);
   const robotCamera=frame?.cameras?.robot_view;
   robotViewOn.current=robotView&&!editing;
+  useEffect(()=>{if(editing||!robotCamera)setView(v=>v==='robot'?'orbit':v);},[editing,!!robotCamera]);
+  useEffect(()=>{setView('orbit');},[sceneKey]);
+  useEffect(()=>{redraw.current=true;},[view,panel,layers,frames,cameraRef]);
   const [dragging,setDragging]=useState(false);
   const instructionsId=useId();
   const selected=objects.find(object=>object.id===selectedObjectId);
@@ -75,7 +80,7 @@ export default function Viewport({frame,meshLibrary,sceneKey,compact=false,objec
     const el=host.current!;
     let renderer:THREE.WebGLRenderer;
     try {renderer=new THREE.WebGLRenderer({antialias:true,alpha:false});} catch {setFailure('WebGL is unavailable. Recorded states and judge evidence are still accessible.');return;}
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio,1.5));
     renderer.shadowMap.enabled=true;
     renderer.shadowMap.type=THREE.PCFSoftShadowMap;
     renderer.setClearColor(getComputedStyle(el).getPropertyValue('--viewport-background').trim()||'#1a2420');
@@ -85,14 +90,19 @@ export default function Viewport({frame,meshLibrary,sceneKey,compact=false,objec
     const scene=new THREE.Scene();
     const camera=new THREE.PerspectiveCamera(42,1,.01,80);
     camera.up.set(0,0,1);
-    camera.position.set(1.2,-1.5,1.05);
+    camera.position.set(1.03,-1.28,.99);
     const controls=new OrbitControls(camera,renderer.domElement);
     controls.target.set(0,0,.15);controls.enableDamping=true;controls.minDistance=.4;controls.maxDistance=18;controls.maxPolarAngle=Math.PI*.49;
     scene.add(new THREE.HemisphereLight(0xeef4ff,0x273440,2.2));
     const light=new THREE.DirectionalLight(0xfff6e4,2.8);light.position.set(-1.8,-2.4,4.8);light.castShadow=true;
     light.shadow.mapSize.set(2048,2048);light.shadow.camera.left=-4.5;light.shadow.camera.right=4.5;light.shadow.camera.top=4.5;light.shadow.camera.bottom=-4.5;light.shadow.normalBias=.004;scene.add(light);
     const rim=new THREE.DirectionalLight(0x9bc2ff,1.0);rim.position.set(2.5,2.5,2.8);scene.add(rim);
-    const grid=new THREE.GridHelper(10,40,0x556478,0x2b3442);grid.rotation.x=Math.PI/2;grid.position.z=-.073;scene.add(grid);
+    const grid=new THREE.GridHelper(10,100,0x505365,0x2e303a);grid.rotation.x=Math.PI/2;grid.position.z=-.073;scene.add(grid);
+    const trace=new THREE.Line(new THREE.BufferGeometry(),new THREE.LineDashedMaterial({color:0xb3b9ff,dashSize:.018,gapSize:.009,transparent:true,opacity:.78,depthTest:false}));
+    trace.renderOrder=5;
+    scene.add(trace);
+    controls.addEventListener('change',()=>{redraw.current=true;});
+    controls.addEventListener('start',()=>setView(v=>v==='top'?'orbit':v));
     let lastFramedKey:string|undefined;
     let frameBounds=new THREE.Box3();
     const meshes=new Map<string,THREE.Mesh>();
@@ -155,6 +165,7 @@ export default function Viewport({frame,meshLibrary,sceneKey,compact=false,objec
     // multipart assembly and its collider outlines move as one scene object.
     const anchor=new THREE.Object3D();scene.add(anchor);
     const transform=new TransformControls(camera,renderer.domElement);
+    transform.addEventListener('change',()=>{redraw.current=true;});
     transform.setMode('translate');transform.setSpace('world');transform.setSize(.8);
     const transformHelper=transform.getHelper();scene.add(transformHelper);
     const selectionBox=new THREE.Box3();
@@ -203,7 +214,7 @@ export default function Viewport({frame,meshLibrary,sceneKey,compact=false,objec
       renderer.domElement.style.cursor=config.editing&&!config.disabled?'crosshair':'grab';
       updateOutline();
     };
-    syncEditing.current=()=>{cancelDrag();syncSelection();};
+    syncEditing.current=()=>{redraw.current=true;cancelDrag();syncSelection();};
 
     transform.addEventListener('dragging-changed',event=>{controls.enabled=!event.value;});
     transform.addEventListener('mouseDown',()=>{
@@ -272,9 +283,9 @@ export default function Viewport({frame,meshLibrary,sceneKey,compact=false,objec
         frameBounds.getCenter(center);
         frameBounds.getSize(size);
         const radius=Math.max(0.75,size.length()*0.55);
-        const dist=Math.min(10,Math.max(1.85,radius*1.9));
+        const dist=Math.min(10,Math.max(1.85,radius*1.75));
         if(top){
-          camera.position.set(center.x,center.y-0.01,center.z+dist*1.45);
+          camera.position.set(center.x,center.y-0.01,center.z+dist*1.12);
         }else{
           camera.position.set(center.x-dist*0.52,center.y-dist*0.88,Math.max(0.95,center.z+dist*0.48));
         }
@@ -286,13 +297,14 @@ export default function Viewport({frame,meshLibrary,sceneKey,compact=false,objec
         camera.position.set(...(top?[0.2,-.001,4.2]:[-1.4,-2.4,1.65]) as [number,number,number]);
         controls.target.set(0.2,0,0.65);
       }else{
-        camera.position.set(...(top?[0,-.001,1.85]:[1.2,-1.5,1.05]) as [number,number,number]);
+        camera.position.set(...(top?[0,-.001,1.85]:[1.03,-1.28,.99]) as [number,number,number]);
         controls.target.set(0,0,.15);
       }
       controls.update();
     };
 
     update.current=(next)=>{
+      redraw.current=true;
       cancelDrag();
       lastFrame=next;
       const worldScale=isWorldScale(next?.embodiment);
@@ -347,27 +359,70 @@ export default function Viewport({frame,meshLibrary,sceneKey,compact=false,objec
       }
       syncSelection();
     };
-    reset.current=(top)=>frameCamera(top);
-    const resize=new ResizeObserver(()=>{const {width,height}=el.getBoundingClientRect();if(width&&height){renderer.setSize(width,height);camera.aspect=width/height;camera.updateProjectionMatrix();}});resize.observe(el);
+    reset.current=(top)=>{
+      if(freeView){
+        camera.fov=freeView.fov;camera.near=freeView.near;camera.updateProjectionMatrix();
+        freeView=undefined;controls.enabled=true;
+      }
+      frameCamera(top);
+      redraw.current=true;
+    };
+    const resize=new ResizeObserver(()=>{const {width,height}=el.getBoundingClientRect();if(width&&height){redraw.current=true;renderer.setSize(width,height);camera.aspect=width/height;camera.updateProjectionMatrix();}});resize.observe(el);
+    const preview=new THREE.PerspectiveCamera(45,16/9,.005,80);
+    function pose(cam:THREE.PerspectiveCamera,eye:NonNullable<Frame['cameras']>[string]){
+      cam.position.fromArray(eye.position);
+      const m=eye.matrix;
+      matrix.set(m[0],m[1],m[2],0,m[3],m[4],m[5],0,m[6],m[7],m[8],0,0,0,0,1);
+      cam.quaternion.setFromRotationMatrix(matrix);
+      if(cam.fov!==eye.fovy||cam.near!==.005){cam.fov=eye.fovy;cam.near=.005;cam.updateProjectionMatrix();}
+    }
     let animation=0;
+    let lastRecording:Frame[]|undefined;
+    let feed:HTMLCanvasElement|null=null;
     const draw=()=>{
       animation=requestAnimationFrame(draw);
-      // Let an active object move finish before replacing optional robot bounds.
       if(pendingPanda&&!drag){installPanda();update.current(lastFrame);}
-      const eye=robotViewOn.current?lastFrame?.cameras?.robot_view:undefined;
+      const robot=lastFrame?.cameras?.robot_view;
+      const eye=robotViewOn.current?robot:undefined;
+      const {layers,panel,frames,cameraRef}=display.current;
+      if(!eye&&!freeView)controls.update();
+      if(!redraw.current&&feed===(cameraRef?.current??null))return;
+      redraw.current=false;
+      if(frames!==lastRecording){
+        lastRecording=frames;
+        const key=frames&&Object.keys(frames[0]?.objects??{})[0];
+        const path=key?frames!.flatMap(f=>f.objects?.[key]?[new THREE.Vector3().fromArray(f.objects[key].position)]:[]):[];
+        trace.geometry.dispose();
+        trace.geometry=new THREE.BufferGeometry().setFromPoints(path);
+        if(path.length)trace.computeLineDistances();
+      }
       if(eye){
         if(!freeView){freeView={position:camera.position.clone(),quaternion:camera.quaternion.clone(),target:controls.target.clone(),fov:camera.fov,near:camera.near};controls.enabled=false;}
-        // A MuJoCo camera and a three.js camera both look along their own -z with +y up, so the pose carries over as is.
-        camera.position.fromArray(eye.position);
-        const m=eye.matrix;
-        matrix.set(m[0],m[1],m[2],0,m[3],m[4],m[5],0,m[6],m[7],m[8],0,0,0,0,1);
-        camera.quaternion.setFromRotationMatrix(matrix);
-        if(camera.fov!==eye.fovy||camera.near!==.005){camera.fov=eye.fovy;camera.near=.005;camera.updateProjectionMatrix();}
+        pose(camera,eye);
       }else{
         if(freeView){camera.position.copy(freeView.position);camera.quaternion.copy(freeView.quaternion);controls.target.copy(freeView.target);camera.fov=freeView.fov;camera.near=freeView.near;camera.updateProjectionMatrix();controls.enabled=true;freeView=undefined;}
-        controls.update();
       }
+      grid.visible=trace.visible=false;
+      light.castShadow=layers.shadows;
+      // Render the secondary feed into this WebGL context before the main
+      // pass. It shares the scene and CAD resources, without another GPU loop.
+      feed=cameraRef?.current??null;
+      if(feed&&robot){
+        pose(preview,robot);
+        const {width,height}=renderer.domElement;
+        const scale=Math.min(1,width/feed.width,height/feed.height);
+        const w=Math.floor(feed.width*scale),h=Math.floor(feed.height*scale);
+        const ratio=renderer.getPixelRatio();
+        renderer.setViewport(0,0,w/ratio,h/ratio);
+        renderer.render(scene,preview);
+        feed.getContext('2d')?.drawImage(renderer.domElement,0,height-h,w,h,0,0,feed.width,feed.height);
+        renderer.setViewport(0,0,width/ratio,height/ratio);
+      }
+      grid.visible=layers.grid&&!eye;
+      trace.visible=layers.path&&!eye&&!!frames?.length&&!latest.current.editing;
       renderer.render(scene,camera);
+      if(labels.current&&layers.labels&&!eye&&!latest.current.editing)projectLabels(labels.current,camera,landmarks(lastFrame),panel);
+
     };draw();
     update.current(frame);
     return ()=>{
@@ -380,18 +435,39 @@ export default function Viewport({frame,meshLibrary,sceneKey,compact=false,objec
       window.removeEventListener('blur',pointerCancel);
       controls.dispose();scene.remove(transformHelper);transform.dispose();
       scene.traverse(obj=>{if(obj instanceof THREE.Mesh||obj instanceof THREE.LineSegments){obj.geometry.dispose();const materials=Array.isArray(obj.material)?obj.material:[obj.material];materials.forEach(m=>m.dispose());}});
+      trace.geometry.dispose();trace.material.dispose();
       renderer.dispose();renderer.domElement.remove();update.current=()=>{};syncEditing.current=()=>{};reset.current=()=>{};
     };
   },[]);
   useEffect(()=>update.current(frame),[frame,meshLibrary,sceneKey]);
   useEffect(()=>syncEditing.current(),[objects,selectedObjectId,editing,disabled]);
 
+  const points=landmarks(frame);
+  const showLabels=!editing&&!robotView&&layers.labels;
   return <div className={'viewport '+(compact?'compact ':'')+(editing?'viewport-editing ':'')+(dragging?'viewport-dragging':'')}>
     <div ref={host} className="canvas-host" aria-label={editing?'Interactive 3D scene editor':'Interactive 3D replay of recorded MuJoCo geometry'} aria-describedby={editing?instructionsId:undefined}/>
     {failure&&<div className="viewport-error">{failure}</div>}
-    <div className="viewport-top"><span className="sim-tag"><span className="dot"/> MUJOCO <span className="separator">/</span> {embodimentBadge(frame?.embodiment)}</span><span className="view-tag">{editing?'Edit scene':robotView&&robotCamera?'Robot view':'Perspective'}</span></div>
+    {showLabels&&<div className="landmarks" aria-hidden="true" ref={labels}>{points.map((p,i)=><span key={i} style={{color:p.color}}><i/>{p.name}</span>)}</div>}
+    <div className="viewport-top">
+      <Switch label="Camera" value={view} onChange={id=>{setView(id);if(id!=='robot')reset.current(id==='top');}}
+        options={robotCamera&&!editing?[['orbit','Overview'],['top','Top'],['robot','Robot view']]:[['orbit','Overview'],['top','Top']]}/>
+      <button className="layer-toggle" aria-expanded={panel} onClick={()=>setPanel(!panel)}><Layers size={14}/>Layers</button>
+    </div>
+    {panel&&<div className="layers" onKeyDown={e=>{if(e.key==='Escape')setPanel(false);}}>
+      <div className="between"><strong>Scene layers</strong><button aria-label="Close layers" onClick={()=>setPanel(false)}><X size={14}/></button></div>
+      {(['grid','labels','path','shadows'] as const).map(id=>{
+        if((id==='path'&&(!frames?.length||!Object.keys(frame?.objects??{}).length))||(id==='labels'&&!points.length))return null;
+        const disabled=(robotView&&id!=='shadows')||(editing&&(id==='path'||id==='labels'));
+        return <label key={id}><input type="checkbox" checked={layers[id]&&!disabled} disabled={disabled} onChange={()=>setLayers({...layers,[id]:!layers[id]})}/>{{grid:'Grid · 10 cm',labels:'Labels',path:'Object path',shadows:'Shadows'}[id]}</label>;
+      })}
+    </div>}
     {editing&&selected&&<div className="viewport-selection" aria-live="polite">{selected.editable?<Move size={13}/>:<LockKeyhole size={13}/>}<strong>{selected.label}</strong><span>{disabled?'Updating scene…':dragging?'Release to apply':selected.editable?'Drag an axis to move':'Fixed object'}</span></div>}
-    <div className="viewport-bottom"><span><span className="axis x">X</span><span className="axis y">Y</span><span className="axis z">Z</span><span className="orbit-hint">{robotView&&robotCamera&&!editing?'Seen through the robot\u2019s own camera':'Drag to orbit · Scroll to zoom'}</span></span><div className="view-buttons">{robotCamera&&!editing&&<button title={robotView?'Back to the free view':'Robot view: what the robot\u2019s camera sees'} aria-label="Robot view" aria-pressed={robotView} className={robotView?'active':undefined} onClick={()=>setRobotView(on=>!on)}><Eye size={16}/></button>}<button title="Overhead view" aria-label="Overhead view" onClick={()=>reset.current(true)}><Scan size={16}/></button><button title="Reset view" aria-label="Reset view" onClick={()=>reset.current(false)}><RotateCcw size={16}/></button><button title="Fullscreen" aria-label="Fullscreen" onClick={()=>host.current?.parentElement?.requestFullscreen().catch(()=>{})}><Maximize2 size={16}/></button></div></div>
-    {editing?<div className="viewport-edit-hint" id={instructionsId}>Select an object · Drag colored axes · Esc cancels</div>:<div className="scene-legend"><span><i className="legend-block"/> Target object</span><span><i className="legend-tray"/> Placement zone</span></div>}
+    <div className="viewport-bottom">
+      <span className="orbit-hint" id={instructionsId}>{editing?'Select · Drag axes · Esc cancels':robotView?'Recorded camera pose':'Drag to orbit · Scroll to zoom'}</span>
+      <div className="view-buttons">
+        <button title="Reset view" aria-label="Reset view" onClick={()=>{setView('orbit');reset.current(false);}}><RotateCcw size={15}/></button>
+        <button title="Fullscreen" aria-label="Fullscreen" onClick={()=>document.fullscreenElement?document.exitFullscreen():host.current?.parentElement?.requestFullscreen().catch(()=>{})}><Maximize2 size={15}/></button>
+      </div>
+    </div>
   </div>;
 }
