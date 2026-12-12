@@ -28,6 +28,16 @@ Export optional settings from [.env.example](.env.example) before launching. The
 
 For separate terminals, run `uv sync --frozen` and `uv run uvicorn studio.main:app --host 127.0.0.1 --port 8788` from `backend/`, then `npm ci` and `npm run dev` from `web/`.
 
+For different ports, set `STUDIO_API_ORIGIN` in the Vite terminal to the full backend origin. Set `STUDIO_UI_ORIGIN` in the backend terminal to the exact loopback origin you open in the browser. Pass the matching ports to Uvicorn with `--port` and to Vite with `npm run dev -- --port <port> --strictPort`. Use a separate `STUDIO_DATA_DIR` for each concurrent instance.
+
+## Inspect a recording
+
+Use **Jump to** (⌘K or Ctrl+K) to switch screens. In **Experiments**, each outcome opens its attempt in **Workspace**. The history shows the original judgment, while **Review results** shows the latest report and saved evaluation versions. The run and artifact links open the underlying JSON.
+
+In **Inspect**, scrub the timeline to update the camera, joint positions and object coordinates. Robot view requires a recorded camera pose. Joint positions require a matching MuJoCo model and position vector. Use **Layers** to hide the grid, labels, trajectory or shadows. The trajectory and height plot follow the first recorded task target, falling back to the first tracked object.
+
+Under **Teacher → Student**, select a checkpoint’s dataset fingerprint to inspect the training dataset hash and evaluation seeds. New checkpoint records store the split with the dataset hash. For older checkpoints the inspector identifies the linked run as its source when available. The manifest is separate from the training ZIP.
+
 ## Build a demonstration
 
 1. Open **Scene builder**. The agent conversation sits beside the simulator; narrow windows use **Agent** and **Scene** tabs.
