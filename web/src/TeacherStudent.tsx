@@ -1,3 +1,4 @@
+import DatasetRecord from './DatasetRecord';
 import {PageActions, Switch, Badge, Card, Source as RecordLink, Empty} from './Studio';
 import {useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {Check,Copy,Download,FlaskConical,Loader2,Play,Plus,RefreshCw,Sparkles,Square} from 'lucide-react';
@@ -247,7 +248,7 @@ function RunPanel({run,policies,busy,cancelRequested,onCancel,onActivate}:{run:T
       </div>}
 
       {isCode&&<details className="run-protocol"><summary>Scene, control and evaluation settings · <code>{run.source?.program_sha256.slice(0,10)}</code></summary><dl className="ts-facts">
-        <dt>Source scene</dt><dd>{run.source?.scene_name||'—'}{run.source&&<small> · {run.source.embodiment} · program <code>{run.source.program_sha256.slice(0,10)}</code></small>}</dd>
+        <dt>Source scene</dt><dd>{run.source?.scene_name||'—'}{run.source&&<small> · {run.source.embodiment} · <RecordLink href="artifacts" id={run.source.program_artifact_id} label="Program"/> · <code title={run.source.program_sha256}>{run.source.program_sha256.slice(0,10)}</code></small>}</dd>
         <dt>Physics</dt><dd>Actuator-only (MuJoCo) <small>· the controller and the student act only through actuator commands; any other state write is reverted, and one found in any episode ends the run as blocked</small></dd>
         <dt>Control rate</dt><dd>{preflight?.control?<>{preflight.control.hz??'—'} Hz · {preflight.control.ticks??'—'} ticks per episode ({preflight.control.duration_s??'—'} s)</>:'not selected yet'}</dd>
         <dt>Student reads</dt><dd>{segments?.length?<><code>{segments.join(', ')}</code> <small>{run.student_observation==='robot_view'?'· its own joints and what the robot_view camera reports about the objects (an ideal detector: seen or not, and where; not pixels). No object pose from the simulator.':'· privileged simulator state, no cameras'}</small>{bestStateInput==='start'&&<small> · <b>at the first tick only</b>, then the clock: the kept student plans from where things start and does not react to anything afterwards</small>}</>:'not trained yet'}</dd>
@@ -281,16 +282,16 @@ function RunPanel({run,policies,busy,cancelRequested,onCancel,onActivate}:{run:T
       </tr>:<tr>
         <th>Iter</th><th>Teacher</th><th>Verified demos</th><th><code>val_pos_rmse_cm</code> / <code>val_gripper_accuracy</code></th><th>Dev split</th><th>Frozen holdout</th>{showStress&&<th>Stress (general-v1)</th>}<th>Actions</th>
       </tr>}</thead>
-      <tbody>{iterations.map(it=><IterationRow key={it.iteration} it={it} isCode={isCode} isBest={it.policy_id===run.best_policy_id} showStress={showStress} servable={servable(it.policy_id)} busy={busy} onActivate={onActivate}/>)}</tbody>
+      <tbody>{iterations.map(it=><IterationRow key={it.iteration} it={it} policy={policies.find(p=>p.id===it.policy_id)} run={run} isCode={isCode} isBest={it.policy_id===run.best_policy_id} showStress={showStress} servable={servable(it.policy_id)} busy={busy} onActivate={onActivate}/>)}</tbody>
     </table></div>}
   </section>;
 }
 
-function IterationRow({it,isCode,isBest,showStress,servable,busy,onActivate}:{it:TsIteration;isCode:boolean;isBest:boolean;showStress:boolean;servable:boolean;busy:boolean;onActivate:(policyId:string)=>void}){
+function IterationRow({it,policy,run,isCode,isBest,showStress,servable,busy,onActivate}:{it:TsIteration;policy?:TsPolicy;run:TsRun;isCode:boolean;isBest:boolean;showStress:boolean;servable:boolean;busy:boolean;onActivate:(policyId:string)=>void}){
   const m=it.metrics,s=it.synthesis;
   const hypothesis=<small title={it.hypothesis}>{it.hypothesis.slice(0,110)}{it.hypothesis.length>110?'…':''}</small>;
   const stress=showStress&&<td>{it.stress?<span className={'badge '+(it.stress.pass_rate>=.8?'pass':'fail')}>{pct(it.stress.pass_rate)} ({it.stress.passes}/{it.stress.episodes})</span>:'—'}</td>;
-  const dataset=<a className="button small" href={`/api/teacher-student/policies/${it.policy_id}/dataset`}><Download size={12}/>ZIP</a>;
+  const dataset=<div className="dataset-links">{policy&&<DatasetRecord policy={policy} run={run}/>}<a className="button small" href={`/api/teacher-student/policies/${it.policy_id}/dataset`}><Download size={12}/>ZIP</a></div>;
   if(isCode){
     const extras=[s.rejected?`${s.rejected} failed the checks`:'',s.invalid_starts?`${s.invalid_starts} unusable starts`:'',s.infra_failures?`${s.infra_failures} runner failures`:''].filter(Boolean).join(', ');
     const ticks=s.dagger_relabelled_ticks||0;
@@ -390,6 +391,10 @@ export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActiva
   },[anyActive]);
 
   const current=runs.find(r=>r.id===currentId)||runs[0];
+  const heldResult=(r:TsRun)=>{
+    const best=r.result?.holdout.best??r.iterations.find(i=>i.policy_id===r.best_policy_id)?.holdout;
+    return best?`${best.passes} / ${best.episodes}`:'—';
+  };
   const screen=view??(current?'results':'setup');
   const claudeReady=!!status?.claude.configured;
   const source:Source=backend==='ready'?(sourceChoice??'code'):'fixture';
@@ -509,16 +514,17 @@ export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActiva
     {notice&&<div className="info-strip"><Check size={16}/><p>{notice}</p></div>}
 
     <PageActions>
-      {!!runs.length&&<Switch label="Teacher views" value={screen} onChange={setView} options={[[ 'results','Results'],['history','Runs · '+runs.length],['policies','Checkpoints · '+policies.length]]}/>}
+      {(!!runs.length||!!policies.length)&&<Switch label="Teacher views" value={screen} onChange={setView} options={[[ 'results','Results'],['history','Runs · '+runs.length],['policies','Checkpoints · '+policies.length]]}/>}
       {screen!=='setup'&&<button className="button primary" onClick={()=>setView('setup')}><Plus size={15}/>New run</button>}
     </PageActions>
+    {screen==='results'&&!current&&<Empty>No saved teacher results.</Empty>}
     {screen==='history'&&<Card title="Teacher runs">
       <div className="table-scroll"><table><thead><tr><th>Run</th><th>Created</th><th>Status</th><th>Iterations</th><th>Kept student · holdout</th><th>Source</th></tr></thead>
         <tbody>{runs.map(r=><tr key={r.id}>
           <td><button className="table-link" onClick={()=>{setCurrentId(r.id);setView('results');}}>{r.name}</button><small>{r.source?.scene_name||'Built-in fixture'}</small></td>
           <td><time>{new Date(r.created_at).toLocaleDateString()}</time></td>
-          <td><Badge value={r.status}/></td><td className="numeric">{r.iterations.length} / {r.max_iterations}</td>
-          <td className="numeric">{r.result?`${r.result.holdout.best.passes} / ${r.result.holdout.best.episodes}`:'—'}</td>
+          <td><Badge value={r.status}/></td><td className="numeric">{r.iterations.filter(i=>i.iteration>0).length} / {r.max_iterations}</td>
+          <td className="numeric">{heldResult(r)}</td>
           <td><RecordLink href="teacher-student/runs" label="Run" id={r.id}/></td>
         </tr>)}</tbody>
       </table></div>
@@ -615,7 +621,7 @@ export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActiva
     {screen==='policies'&&!policies.length&&<Empty>No checkpoints saved yet.</Empty>}
     {screen==='policies'&&!!policies.length&&<section className="comparison-results">
       <div className="section-header"><div className="section-title"><h2>Trained student checkpoints</h2></div></div>
-      <div className="comparison-table"><table><thead><tr><th>Checkpoint</th><th>Paradigm</th><th>Demos</th><th>Holdout</th>{policyStress&&<th>Stress</th>}<th>SHA-256</th><th>Serving</th></tr></thead><tbody>
+      <div className="comparison-table"><table><thead><tr><th>Checkpoint</th><th>Paradigm</th><th>Demos</th><th>Holdout</th>{policyStress&&<th>Stress</th>}<th>Weights SHA-256</th><th>Dataset &amp; split</th><th>Serving</th></tr></thead><tbody>
         {policies.map(p=><tr key={p.id}>
           <td><strong>{p.name}</strong>{p.active&&p.servable!==false&&<> <span className="badge pass">active</span></>}</td>
           <td><code>{p.paradigm}</code> · weights updated{p.kind==='code_scene'&&<small>code scene · {p.obs_segments_used?.length?`reads ${p.obs_segments_used.join(', ')}`:'reads simulator state'}</small>}</td>
@@ -623,6 +629,7 @@ export default function TeacherStudent({scene,onActivated}:{scene:Scene;onActiva
           <td>{p.holdout_eval?`${pct(p.holdout_eval.pass_rate)} (${p.holdout_eval.passes}/${p.holdout_eval.episodes})`:'—'}</td>
           {policyStress&&<td>{pct(p.stress_eval?.pass_rate)}</td>}
           <td><code title={p.policy_sha256}>{p.policy_sha256.slice(0,10)}</code></td>
+          <td><DatasetRecord policy={p} run={runs.find(r=>r.id===p.run_id)}/></td>
           <td>{p.servable===false?<>Not servable<small>{p.observation==='robot_view'?'reads its joints and the robot camera':'reads privileged simulator state'}</small></>:<button className="button small" disabled={busy||p.active} onClick={()=>activate(p.id)}>{p.active?'Serving':'Activate v2'}</button>}</td>
         </tr>)}
       </tbody></table></div>
