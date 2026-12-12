@@ -69,7 +69,7 @@ function DemoPreview({demo}:{demo:Demo}){
   if(!frame)return <Empty>No frames in this recording</Empty>;
   return <>
     <div className="recording-meta"><span>{robotName(demo.embodiment)} · Seed {demo.scene.seed}</span><Source href="artifacts" id={demo.artifact_id} label="Artifact"/></div>
-    <Viewport frame={frame} frames={artifact.frames} meshLibrary={artifact.mesh_library}/>
+    {artifact.real_episode?<Empty>Imported recording · no simulated geometry</Empty>:<Viewport frame={frame} frames={artifact.frames} meshLibrary={artifact.mesh_library}/>}
     <div className="playback">
       <button className="play-button" aria-label={playing?'Pause preview':'Play preview'} disabled={!last} onClick={()=>{if(index===last)setIndex(0);setPlaying(!playing);}}>{playing?<Pause size={14}/>:<Play size={14}/>}</button>
       <span className="timecode">{frame.t.toFixed(2)} <span>/ {artifact.frames[last].t.toFixed(2)} s</span></span>
@@ -99,7 +99,7 @@ export function Adapters({adapters,refresh,busy}:{adapters:Bootstrap['adapters']
           <Badge value={a.ready?'ready':'not configured'}/>
           <div><p>{a.description}</p>
             {a.ready&&details&&<p className="field-help">{[details.paradigm&&`Paradigm · ${details.paradigm}`,details.action_space&&`Actions · ${details.action_space}`,details.action_chunk_size&&`Chunk · ${details.action_chunk_size}`].filter(Boolean).join(' · ')}</p>}
-            {!a.ready&&a.setup&&<code>{a.setup}</code>}
+            {!a.ready&&<code>{a.setup||(a.id==='http'?'Set STUDIO_ROBOT_ENDPOINT':a.id==='vlm'?'Configure a judge on the backend':'Check backend configuration')}</code>}
             {!!a.limitations?.length&&<details><summary>Limitations</summary>{a.limitations.map(line=><p key={line}>{line}</p>)}</details>}
           </div>
         </article>;

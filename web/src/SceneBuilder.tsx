@@ -24,7 +24,7 @@ export default function SceneBuilder({onDemoCreated}:{onDemoCreated:(demo:Demo)=
   const [history,setHistory]=useState(false);
   const [cameraOpen,setCameraOpen]=useState(false);
   const [editingTask,setEditingTask]=useState<TaskSpec>();
-  const [mobilePane,setMobilePane]=useState<'conversation'|'scene'>('conversation');
+  const [mobilePane,setMobilePane]=useState<'conversation'|'scene'>('scene');
   const [sceneTab,setSceneTab]=useState<'simulation'|'code'|'details'>('simulation');
   const [showObjects,setShowObjects]=useState(false);
   const [recordName,setRecordName]=useState('');
@@ -47,17 +47,18 @@ export default function SceneBuilder({onDemoCreated}:{onDemoCreated:(demo:Demo)=
   const displayedTurns=s.conversation.filter(turn=>turn.status!=='draft');
   const frame=s.artifact?.frames[s.editing?0:s.frameIndex];
   const ready=!!s.ready;
+  useEffect(()=>{if(!s.loading&&!s.current)setMobilePane('conversation');},[s.loading,s.current?.id]);
   const promptTooShort=s.prompt.trim().length<3;
   const sendDisabled=s.blocked||promptTooShort||!s.connection?.configured;
   const sendTitle=!s.connection?.configured?'Selected author provider is not connected':promptTooShort?'Type at least 3 characters to send':'Send · Enter';
   function takePhoto(){if(typeof navigator.mediaDevices?.getUserMedia==='function')setCameraOpen(true);else cameraInput.current?.click();}
   function askSelected(){setMobilePane('conversation');setSettings(false);composer.current?.focus();}
   async function send(){nearBottom.current=true;await s.send();}
-  async function openRevision(scene:AuthoredScene){await s.perform('open',()=>s.selectScene(scene));setHistory(false);setSceneTab('simulation');}
+  async function openRevision(scene:AuthoredScene){await s.perform('open',()=>s.selectScene(scene));setHistory(false);setMobilePane('scene');setSceneTab('simulation');}
 
   return <div className={'agent-studio mobile-'+mobilePane}>
     <PageActions>
-      <div className="agent-scene-title"><Box size={17}/><button disabled={s.blocked} onClick={()=>setHistory(!history)} aria-expanded={history}>{s.current?.name??s.config.name}<ChevronDown size={13}/></button>{s.current&&<span className="agent-revision"><GitBranch size={12}/>{s.conversation.length}</span>}</div>
+      <div className="agent-scene-title"><Box size={17}/><button title={s.current?.name??s.config.name} disabled={s.blocked} onClick={()=>setHistory(!history)} aria-expanded={history}><span>{s.current?.name??s.config.name}</span><ChevronDown size={13}/></button>{s.current&&<span className="agent-revision"><GitBranch size={12}/>{s.conversation.length}</span>}</div>
       <div className="agent-toolbar-actions"><button className="icon-button" aria-label="Scene history" title="Scene history" onClick={()=>setHistory(!history)}><History size={16}/></button><button className="icon-button" disabled={s.blocked} aria-label="Import scene package" title="Import scene package" onClick={()=>packageInput.current?.click()}><Upload size={16}/></button><button className="button" disabled={s.blocked} aria-label="New scene" title="New scene" onClick={()=>{s.newScene();setMobilePane('conversation');setSettings(false);setHistory(false);}}><Plus size={15}/>New scene</button></div>
     <button className="button primary" disabled={!ready||s.blocked} onClick={()=>setRecordOpen(!recordOpen)}><SaveIcon size={14}/>Save demonstration</button>
     </PageActions>
@@ -73,7 +74,7 @@ export default function SceneBuilder({onDemoCreated}:{onDemoCreated:(demo:Demo)=
               <div className="agent-user-message"><div className="agent-message-byline"><span>{turn.source==='manual'?'You · code/scene edit':turn.source==='template'?'Code example':turn.source==='imported'?'Imported scene':'You'}</span><time>{dateLabel(turn.created_at)}</time></div>{!!turn.image_ids?.length&&<div className="agent-message-photos">{turn.image_ids.map(id=>s.references.find(photo=>photo.id===id)).filter(photo=>!!photo).map(photo=><img key={photo.id} src={photo.url} alt={photo.name}/>)}</div>}<p>{turn.prompt}</p></div>
               <div className="agent-assistant-message"><div className="agent-message-byline"><span><Sparkles size={13}/>{assistantByline(turn.source)}</span><span>{activeScene(turn)?'Working':turn.status==='ready'?'Completed':turn.status}</span></div>
                 {activeScene(turn)?<div className="agent-working"><Loader2 size={15} className="spin"/><p>{turn.progress.at(-1)?.message??'Writing & simulating MuJoCo code…'}</p></div>:<p>{turn.error??turn.summary??(turn.status==='ready'?'Simulation built and recorded in MuJoCo.':'This request has not completed.')}</p>}
-                {!!turn.progress.length&&<details className="agent-activity"><summary>{activeScene(turn)?'Live activity':`${turn.progress.length} {turn.progress.length===1?"step":"steps"}`}</summary><ol>{turn.progress.map((entry,i)=><li key={i}><span>{String(i+1).padStart(2,'0')}</span>{entry.message}</li>)}</ol></details>}
+                {!!turn.progress.length&&<details className="agent-activity"><summary>{activeScene(turn)?'Live activity':`${turn.progress.length} ${turn.progress.length===1?"step":"steps"}`}</summary><ol>{turn.progress.map((entry,i)=><li key={i}><span>{String(i+1).padStart(2,'0')}</span>{entry.message}</li>)}</ol></details>}
                 {turn.status==='ready'&&<button className={'agent-scene-card '+(turn.id===s.current?.id?'current':'')} disabled={s.blocked} onClick={()=>{if(turn.id!==s.current?.id)openRevision(turn);setMobilePane('scene');}}><Box size={17}/><span>{turn.name}<small>Revision {index+1} · {turn.builder==='code'?'Code → MuJoCo':'MuJoCo'}{turn.verification?' · '+turn.verification.status:''}</small></span>{turn.id===s.current?.id?<Check size={15}/>:<ArrowDown size={15}/>}</button>}
               </div>
             </div>)}

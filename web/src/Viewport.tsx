@@ -83,7 +83,7 @@ export default function Viewport({frame,frames,cameraRef,meshLibrary,sceneKey,co
     renderer.setPixelRatio(Math.min(window.devicePixelRatio,1.5));
     renderer.shadowMap.enabled=true;
     renderer.shadowMap.type=THREE.PCFSoftShadowMap;
-    renderer.setClearColor(getComputedStyle(el).getPropertyValue('--viewport-background').trim()||'#1a2420');
+    renderer.setClearColor(getComputedStyle(el).getPropertyValue('--viewport-background').trim()||'#16171b');
     renderer.outputColorSpace=THREE.SRGBColorSpace;
     renderer.domElement.tabIndex=0;
     el.appendChild(renderer.domElement);
@@ -275,6 +275,13 @@ export default function Viewport({frame,frames,cameraRef,meshLibrary,sceneKey,co
     renderer.domElement.addEventListener('keydown',keyDown);
     window.addEventListener('blur',pointerCancel);
 
+    // A portrait panel has less horizontal field of view. Keep the target
+    // centered as the window or inspector changes the aspect ratio.
+    const fit=(aspect:number)=>Math.max(1,(isWorldScale(lastFrame?.embodiment)?.86:1.22)/aspect);
+    const fitCamera=()=>{
+      camera.position.sub(controls.target).multiplyScalar(fit(camera.aspect)).add(controls.target);
+      controls.update();
+    };
     const frameCamera=(top:boolean)=>{
       const worldScale=isWorldScale(lastFrame?.embodiment);
       if(worldScale&&!frameBounds.isEmpty()){
@@ -290,7 +297,7 @@ export default function Viewport({frame,frames,cameraRef,meshLibrary,sceneKey,co
           camera.position.set(center.x-dist*0.52,center.y-dist*0.88,Math.max(0.95,center.z+dist*0.48));
         }
         controls.target.copy(center);
-        controls.update();
+        fitCamera();
         return;
       }
       if(worldScale){
@@ -300,7 +307,7 @@ export default function Viewport({frame,frames,cameraRef,meshLibrary,sceneKey,co
         camera.position.set(...(top?[0,-.001,1.85]:[1.03,-1.28,.99]) as [number,number,number]);
         controls.target.set(0,0,.15);
       }
-      controls.update();
+      fitCamera();
     };
 
     update.current=(next)=>{
@@ -367,7 +374,19 @@ export default function Viewport({frame,frames,cameraRef,meshLibrary,sceneKey,co
       frameCamera(top);
       redraw.current=true;
     };
-    const resize=new ResizeObserver(()=>{const {width,height}=el.getBoundingClientRect();if(width&&height){redraw.current=true;renderer.setSize(width,height);camera.aspect=width/height;camera.updateProjectionMatrix();}});resize.observe(el);
+    const resize=new ResizeObserver(()=>{
+      const {width,height}=el.getBoundingClientRect();
+      if(!width||!height)return;
+      redraw.current=true;
+      renderer.setSize(width,height);
+      const change=fit(width/height)/fit(camera.aspect);
+      const position=freeView?.position??camera.position;
+      const target=freeView?.target??controls.target;
+      position.sub(target).multiplyScalar(change).add(target);
+      camera.aspect=width/height;
+      camera.updateProjectionMatrix();
+    });
+    resize.observe(el);
     const preview=new THREE.PerspectiveCamera(45,16/9,.005,80);
     function pose(cam:THREE.PerspectiveCamera,eye:NonNullable<Frame['cameras']>[string]){
       cam.position.fromArray(eye.position);

@@ -346,6 +346,33 @@ def create_experiment(spec: ExperimentCreate):
         return enqueue_experiment(prepare_experiment(spec))
 
 
+@app.get("/api/experiments")
+def experiment_history():
+    """List the original judgments without loading artifacts or changing snapshots."""
+    runs = db.all_records("experiment")
+    episodes = db.all_records("episode")
+    evaluations = {item["id"]: item for item in db.all_records("evaluation")}
+    attempts = {}
+    for episode in sorted(episodes, key=lambda item: item["index"]):
+        # Older recordings predate initial_evaluation_id. Match the comparison
+        # export's fallback, and never substitute a rejudge for a missing record.
+        original = episode.get("initial_evaluation_id") or episode.get("evaluation_id")
+        evaluation = evaluations.get(original)
+        status = evaluation["status"] if evaluation else ("unknown" if original else "pending")
+        attempts.setdefault(episode["experiment_id"], []).append({
+            "id": episode["id"], "index": episode["index"], "seed": episode["scene"].get("seed"),
+            "phase": episode.get("phase"), "artifact_id": episode["artifact_id"],
+            "evaluation_id": original, "status": status,
+        })
+    return [{
+        **{key: run.get(key) for key in ("id", "name", "created_at", "status", "adapter",
+                                        "episodes", "completed", "fault_injection", "error",
+                                        "holdout_completed", "holdout_passes")},
+        "context_count": len(run["context"]), "judge_version": (run.get("judge") or {}).get("version"),
+        "attempts": attempts.get(run["id"], []),
+    } for run in runs]
+
+
 @app.get("/api/experiments/{id}")
 def experiment_detail(id: str):
     experiment = db.get("experiment", id)
