@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import Field
 from studio import storage as db
 from studio.schemas import Scene, DemoCreate, JudgeSpec, ExperimentCreate, Review, Promotion, TASK, StrictModel, Waypoint
@@ -134,7 +134,8 @@ def preview(scene: Scene, task_id: str | None = None):
 
 @app.get("/api/artifacts/{id}")
 def artifact(id: str):
-    return db.read_artifact(id)
+    # The stored file as it is: parsing and encoding a long recording again took longer than sending it.
+    return FileResponse(db.artifact_path(id), media_type="application/json")
 
 
 @app.post("/api/demos", status_code=201)

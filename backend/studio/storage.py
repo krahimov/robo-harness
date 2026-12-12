@@ -84,10 +84,14 @@ def write_artifact(data):
     return id
 
 
-def read_artifact(id):
+def artifact_path(id):
     if len(id) != 32 or any(c not in "0123456789abcdef" for c in id):
         raise KeyError("Invalid artifact ID")
     path = ROOT / "artifacts" / f"{id}.json"
     if not path.exists():
         raise KeyError("Artifact not found")
-    return json.loads(path.read_text())
+    return path
+
+
+def read_artifact(id):
+    return json.loads(artifact_path(id).read_text())

@@ -168,3 +168,11 @@ def test_a_waiting_job_says_what_it_waits_for():
 @pytest.mark.parametrize("text", ["see https://example.com/tmp/file", "12/usr ratio", "pass/fail"])
 def test_ordinary_text_is_left_alone(text):
     assert without_host_paths(text) == text
+
+
+def test_a_recording_is_sent_as_it_was_stored(client, tmp_path):
+    demo = client.get("/api/bootstrap").json()["demos"][0]
+    response = client.get(f"/api/artifacts/{demo['artifact_id']}")
+    assert response.headers["content-type"] == "application/json"
+    assert response.content == (tmp_path / "artifacts" / f"{demo['artifact_id']}.json").read_bytes() and response.json() == storage.read_artifact(demo["artifact_id"])
+    assert client.get("/api/artifacts/" + "0" * 32).status_code == 404 == client.get("/api/artifacts/..%2Fstudio").status_code
