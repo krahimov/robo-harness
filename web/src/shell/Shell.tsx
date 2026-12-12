@@ -52,7 +52,7 @@ function StatusBar({ inert }: { inert?: boolean }) {
       {runtime && <span className="num">v{system.version}{runtime.revision && ` · ${runtime.revision.slice(0, 7)}${runtime.dirty ? '+' : ''}`}</span>}
       {runtime?.mujoco && <span className="num hide-s">MuJoCo {runtime.mujoco}</span>}
       <a href={to('system')} className="queue">{running.length ? <><Loader2 size={11} className="spin" />{running[0].name}{running[0].progress ? ` · ${running[0].progress}` : ''}{running.length > 1 && ` +${running.length - 1}`}</> : 'Queue idle'}{waiting > 0 && ` · ${waiting} waiting`}</a>
-      <span className="right hide-s">{setup.scene.embodiment === 'franka-panda-v1' ? 'Franka: simulated finger contact' : 'Cartesian gripper: idealised grasp'}</span>
+      <span className="right hide-s" title="The robot chosen in Workspace">Next run: {setup.scene.embodiment === 'franka-panda-v1' ? 'Franka, simulated finger contact' : 'Cartesian gripper, idealised grasp'}</span>
       {system?.machine.load_average && <span className="num hide-m" title={`Load average over one minute, on ${system.machine.cpu_count} cores`}>load {system.machine.load_average[0].toFixed(1)} / {system.machine.cpu_count}</span>}
       {system?.machine.data_disk && <span className="num hide-m">{bytes(system.machine.data_disk.free_bytes)} free</span>}
     </footer>

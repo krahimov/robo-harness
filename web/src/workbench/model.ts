@@ -22,7 +22,8 @@ function trackColors(ids: string[], frame?: Frame): string[] {
   return own.every(bright) && apart ? own.map(color => `rgb(${color!.map(part => Math.round(Math.min(1, part * 0.78 + 0.22) * 255)).join(' ')})`) : ids.map((_, index) => SERIES_COLORS[index % SERIES_COLORS.length]);
 }
 export type ObjectTrack = { id: string; label: string; color: string; points: number[][] };
-export type Outcome = { id: string; status: string; explanation: string; timestamps: number[] };
+/** Some older scene records store checks without timestamps. */
+export type Outcome = { id: string; status: string; explanation: string; timestamps?: number[] };
 export type Check = { id: string; label: string; status: string | null; explanation: string; definition?: string; required: boolean; timestamps: number[] };
 
 /** Some older scenes name two checks alike (`motion_executed` twice). Later ones become `id#2`, as the runner does now, so that neither hides the other. */
@@ -59,7 +60,7 @@ export function useWorkbench({ artifact, artifactId, preview, task, outcomes }: 
     const requirements = distinct(spec?.requirements ?? []);
     const found = new Map(distinct(outcomes ?? []).map(outcome => [outcome.id, outcome]));
     const known = requirements.map(requirement => { const outcome = found.get(requirement.id); found.delete(requirement.id); return { id: requirement.id, label: requirement.label, definition: requirement.definition, required: requirement.required, status: outcome?.status ?? null, explanation: tidyNumbers(outcome?.explanation ?? ''), timestamps: outcome?.timestamps ?? [] }; });
-    return [...known, ...[...found.values()].map(outcome => ({ ...outcome, explanation: tidyNumbers(outcome.explanation), label: humanize(outcome.id.replace(/#(\d+)$/, ' ($1)')), required: true }))];
+    return [...known, ...[...found.values()].map(outcome => ({ ...outcome, timestamps: outcome.timestamps ?? [], explanation: tidyNumbers(outcome.explanation), label: humanize(outcome.id.replace(/#(\d+)$/, ' ($1)')), required: true }))];
   }, [spec, outcomes]);
   const zones = useMemo(() => {
     const seen = new Map<string, { id: string; label: string; bounds: number[] }>();

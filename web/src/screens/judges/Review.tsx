@@ -148,7 +148,7 @@ function CaseView({ entry, cases, judge, hide, onHide, draft, onDraft, working, 
                   <StatusGlyph status={verdict} size={14} />
                   <div><span><strong>Judge: {statusLabel(verdict).toLowerCase()}</strong>{mine && mine.status !== 'unknown' && <Badge tone={mine.status === verdict ? 'neutral' : 'warn'}>{mine.status === verdict ? 'agrees with you' : 'disagrees with you'}</Badge>}</span>
                     <p>{outcome?.explanation ? tidyNumbers(outcome.explanation) : 'The judge did not return an outcome.'}</p>
-                    {!!outcome?.timestamps.length && <div className="row wrap" style={{ gap: 4 }}>{outcome.timestamps.map((t, index) => <button type="button" key={index} className="stamp num" aria-label={`Go to ${t.toFixed(2)} seconds`} onClick={() => wb.playback.seekTime(t)}>{t.toFixed(2)} s</button>)}</div>}</div>
+                    {!!outcome?.timestamps?.length && <div className="row wrap" style={{ gap: 4 }}>{outcome.timestamps.map((t, index) => <button type="button" key={index} className="stamp num" aria-label={`Go to ${t.toFixed(2)} seconds`} onClick={() => wb.playback.seekTime(t)}>{t.toFixed(2)} s</button>)}</div>}</div>
                 </div>}
               </li>);
           })}</ol>
