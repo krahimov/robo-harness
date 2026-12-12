@@ -3,6 +3,7 @@ import hashlib
 import json
 import time
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -11,6 +12,7 @@ from studio.comparisons import interval
 from studio.provenance import without_host_paths
 from studio.run_history import _lane
 from studio.teacher_student import checkpoint_folder
+from studio.vector_policy import dataset_zip
 
 
 @pytest.fixture
@@ -106,17 +108,23 @@ def test_teacher_student_counts_are_recounted_from_the_seeds(client):
     assert numbers["Open-loop replay, held-out passes"]["matches"] is False
 
 
-def test_checkpoint_files_are_found_and_their_training_set_is_checked(client, tmp_path):
+def test_checkpoint_files_are_found_and_their_training_set_is_checked(client):
+    episode = {"obs": np.ones((4, 3)), "actions": np.zeros((4, 2)), "seed": 7}
+    archive, content = dataset_zip([episode], {"name": "Set"})
+    changed, _ = dataset_zip([{**episode, "actions": np.ones((4, 2))}], {"name": "Set"})
     run = storage.save("teacher_student_run", {"name": "Run", "status": "completed"})
-    for index, (kind, manifest) in enumerate((("code_scene", "policy.json"), ("fixture", "manifest.json"))):
-        policy = storage.save("student_policy", {"name": f"Policy {index}", "run_id": run["id"], "iteration": index, "kind": kind, "dataset_sha256": hashlib.sha256(b"data").hexdigest() if index else "0" * 64})
+    cases = [("code_scene", archive, content, True), ("code_scene", changed, content, False), ("code_scene", b"not a zip", content, False),
+        ("fixture", b"data", hashlib.sha256(b"data").hexdigest(), True), ("fixture", b"other", hashlib.sha256(b"data").hexdigest(), False)]
+    for index, (kind, data, digest, _) in enumerate(cases):
+        policy = storage.save("student_policy", {"name": f"Policy {index}", "run_id": run["id"], "iteration": index, "kind": kind, "dataset_sha256": digest})
         folder = checkpoint_folder(policy)
         folder.mkdir(parents=True)
-        (folder / manifest).write_text("{}")
-        (folder / "dataset.zip").write_bytes(b"data")
+        (folder / ("policy.json" if kind == "code_scene" else "manifest.json")).write_text("{}")
+        (folder / "dataset.zip").write_bytes(data)
     trace = client.get(f"/api/runs/teacher-student/{run['id']}").json()
     assert {file["path"].rsplit("/", 1)[1] for file in trace["files"] if file["exists"]} == {"policy.json", "manifest.json", "dataset.zip"}
-    assert [check["ok"] for check in trace["checks"]] == [False, True]
+    assert [check["ok"] for check in trace["checks"]] == [case[3] for case in cases]
+    assert trace["checks"][2]["recomputed"] is None
 
 
 def test_a_study_is_listed_with_its_phases_and_digests(client):

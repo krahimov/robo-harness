@@ -243,6 +243,21 @@ def _checks(policy: dict[str, Any], folder_name: str, root) -> list[dict[str, An
         "note": "Digest of the weight arrays, recomputed from weights.npz."}]
 
 
+def _dataset_check(policy: dict[str, Any], path, file_sha256: str) -> dict[str, Any]:
+    """Take the stored training set digest again. A code scene records a hash of the episodes, a fixture one of the whole ZIP."""
+    check = {"label": f"Training set of {policy['name']}", "recorded": policy["dataset_sha256"]}
+    if policy.get("kind") != "code_scene":
+        return {**check, "ok": file_sha256 == policy["dataset_sha256"], "recomputed": file_sha256, "note": "Digest of dataset.zip, taken again from the file."}
+    from studio.vector_policy import dataset_digest
+
+    try:
+        actual = dataset_digest(path)
+    except Exception as exc:  # an unreadable archive is a finding to show, not a reason to hide the rest
+        return {**check, "ok": False, "recomputed": None, "note": type(exc).__name__}
+    return {**check, "ok": actual == policy["dataset_sha256"], "recomputed": actual,
+        "note": "Digest of the episodes in dataset.zip. It covers their content, so it differs from the hash of the ZIP file."}
+
+
 def _trace_teacher(record):
     from studio.teacher_student import checkpoint_folder
 
@@ -261,8 +276,7 @@ def _trace_teacher(record):
             entry = file_entry(folder.parent, f"{folder.name}/{name}", f"{role}, iteration {policy.get('iteration')}", {"kind": "student_policy", "id": policy["id"]})
             files.append({**entry, "path": f"policies/{folder.name}/{name}"})
             if name == "dataset.zip" and entry["exists"] and policy.get("dataset_sha256"):
-                checks.append({"label": f"Training set of {policy['name']}", "ok": entry["sha256"] == policy["dataset_sha256"], "recorded": policy["dataset_sha256"],
-                    "recomputed": entry["sha256"], "note": "Digest of dataset.zip, taken again from the file."})
+                checks.append(_dataset_check(policy, folder / name, entry["sha256"]))
         checks += _checks(policy, f"iteration {policy.get('iteration')}", folder)
     baselines = record.get("baselines") or {}
     numbers = []

@@ -633,3 +633,17 @@ def dataset_zip(episodes: list[dict[str, Any]], meta: dict[str, Any]) -> tuple[b
             info.external_attr = 0o644 << 16
             archive.writestr(info, payload)
     return buffer.getvalue(), hasher.hexdigest()
+
+
+def dataset_digest(path: Path) -> str:
+    """Take the content hash of `dataset_zip` again from a saved archive."""
+    hasher = hashlib.sha256()
+    with zipfile.ZipFile(path) as archive:
+        document = archive.read("dataset.json")
+        hasher.update(document)
+        for entry in json.loads(document)["episodes"]:
+            for key in ("obs", "actions"):
+                array = np.load(io.BytesIO(archive.read(entry[key])), allow_pickle=False)
+                hasher.update(json.dumps(list(array.shape)).encode("utf-8"))
+                hasher.update(np.ascontiguousarray(array, dtype=np.float32).tobytes())
+    return hasher.hexdigest()
