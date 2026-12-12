@@ -5,7 +5,7 @@ import { Badge, Button, Empty, Loading, More, Notice, StatusBadge, useToast } fr
 import { Meter, SeedGrid } from '../../ui/charts';
 import { adapterName, dateTime, humanize, plural } from '../../ui/format';
 import { api, type Demo, type Episode, type Experiment } from '../../types';
-import { download, fileName } from '../../studio/records';
+import { download, fileName, firstVerdict } from '../../studio/records';
 import { isActive, MAX_CONTEXT, setupFrom, useStudio } from '../../studio/store';
 import { CameraFrameDialog, type CameraFrame } from '../../dialogs/CameraFrameDialog';
 import { to } from '../../shell/router';
@@ -24,8 +24,8 @@ export function ResultsPanel({ run, frameIndex }: { run?: Experiment; frameIndex
   const evaluation = episode?.evaluations[0];
   const running = isActive(run.status);
   const astra = run.adapter === 'astra';
-  const passes = episodes.filter(item => item.evaluations[0]?.status === 'pass').length;
-  const resolved = episodes.filter(item => ['pass', 'fail'].includes(item.evaluations[0]?.status)).length;
+  const passes = episodes.filter(item => firstVerdict(item)?.status === 'pass').length;
+  const resolved = episodes.filter(item => ['pass', 'fail'].includes(firstVerdict(item)?.status)).length;
   const review = episode?.reviews[0];
   const open = (item: Episode) => perform(async () => { setNote(''); await openRecording(item.artifact_id, `${run.name} / attempt ${item.index}`, item); });
   const decide = (decision: string) => perform(async () => { await api(`/episodes/${episode!.id}/reviews`, { decision, note }); await reloadRun(run.id); setNote(''); toast('Human review saved.'); });
@@ -47,7 +47,7 @@ export function ResultsPanel({ run, frameIndex }: { run?: Experiment; frameIndex
       <section className="ws-section">
         <header><h2>Attempts</h2><span className="num muted">{episodes.length} of {run.episodes}</span></header>
         {episodes.length ? <>
-          <SeedGrid size="lg" label="Attempts" cells={episodes.map(item => ({ key: item.id, seed: item.scene.seed, status: item.evaluations[0]?.status ?? 'pending', title: `${attemptName(run, item)}, seed ${item.scene.seed}: ${item.evaluations[0]?.status ?? 'pending'}` }))} selected={episode?.id} onSelect={cell => open(episodes.find(item => item.id === cell.key)!)} />
+          <SeedGrid size="lg" label="Attempts" cells={episodes.map(item => ({ key: item.id, seed: item.scene.seed, status: firstVerdict(item)?.status ?? 'pending', title: `${attemptName(run, item)}, seed ${item.scene.seed}: ${firstVerdict(item)?.status ?? 'pending'}` }))} selected={episode?.id} onSelect={cell => open(episodes.find(item => item.id === cell.key)!)} />
           {episode && <div className="row between"><span><strong style={{ fontWeight: 500 }}>{attemptName(run, episode)}</strong><br /><span className="small muted">{episode.stress_case?.label || `Seed ${episode.scene.seed}`}, {episode.duration.toFixed(1)} s</span></span><StatusBadge status={evaluation?.status || 'pending'} /></div>}
         </> : running ? <Loading compact label="Simulating and recording evidence…" /> : <Empty compact title="No completed attempts" />}
       </section>
@@ -60,7 +60,7 @@ export function ResultsPanel({ run, frameIndex }: { run?: Experiment; frameIndex
           <Button size="sm" icon={RefreshCw} disabled={busy || !setup.judgeId} title="Adds an evaluation by the judge chosen in Set up. The first verdict is kept." onClick={() => perform(async () => { await api(`/episodes/${episode.id}/evaluate`, { judge_id: setup.judgeId }); await reloadRun(run.id); toast('New judge evaluation saved.'); })}>Judge again</Button>
         </div>
         {episode.state_verdict && <More summary={`Fixed numerical checks: ${episode.state_verdict.status}`}><ul className="stack tight">{episode.state_verdict.outcomes.map(outcome => <li key={outcome.id} className="hint">{humanize(outcome.id)}: {outcome.status}. {outcome.explanation}</li>)}</ul></More>}
-        {episode.evaluations.length > 1 && <More summary={`${episode.evaluations.length} evaluations of this attempt`}><ul className="stack tight">{episode.evaluations.map((item, index) => <li key={item.id} className="row between"><span>{item.judge.name}, v{item.judge.version}{index === episode.evaluations.length - 1 && <span className="muted"> (first, used in reports)</span>}</span><StatusBadge status={item.status} /></li>)}</ul></More>}
+        {episode.evaluations.length > 1 && <More open={episode.evaluations.some(item => item.status !== evaluation.status)} summary={`${episode.evaluations.length} evaluations of this attempt`}><ul className="stack tight">{episode.evaluations.map((item, index) => <li key={item.id} className="row between"><span>{item.judge.name}, v{item.judge.version}{index === episode.evaluations.length - 1 && <span className="muted"> (first, used in reports)</span>}</span><StatusBadge status={item.status} /></li>)}</ul></More>}
         {!!episode.feedback_trace?.length && <More open summary={`Camera checkpoints (${episode.feedback_trace.length})`}><ul className="stack tight">{episode.feedback_trace.map(trace => <li key={trace.checkpoint} className="hint"><strong className="num">{trace.t.toFixed(2)} s</strong> {trace.decision}. {trace.summary} {trace.evidence_artifact_id && <a href={'/api/artifacts/' + trace.evidence_artifact_id} target="_blank" rel="noreferrer">Images and state</a>}</li>)}</ul></More>}
       </section>}
 

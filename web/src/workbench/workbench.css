@@ -22,7 +22,7 @@
 .menu > button:hover:not(:disabled) { background: var(--quiet-soft); } .menu > button:disabled { opacity: 0.45; } .menu > button[aria-current] { background: var(--accent-soft); }
 .menu.layers { width: 252px; } .layer { display: flex; align-items: baseline; gap: 8px; padding: 4px 8px; font-size: 12.5px; } .layer .check { flex: 1; } .layer small { color: var(--ink-3); font-size: 11px; } .layer.off .check { color: var(--ink-3); }
 
-.transport { background: var(--surface); border-top: 1px solid var(--line); flex: none; }
+.transport { background: var(--surface); border-top: 1px solid var(--line); flex: none; container-type: inline-size; }
 .transport-bar { display: flex; align-items: center; gap: 4px; padding: 7px 10px 2px; }
 .transport .play { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--primary); color: var(--primary-ink); margin-right: 3px; } .transport .play:hover:not(:disabled) { background: #fff; } .transport .play:disabled { opacity: 0.35; }
 .timeline { position: relative; flex: 1; min-width: 60px; margin: 0 8px; display: flex; align-items: center; }
@@ -50,3 +50,6 @@
 .ring { width: 13px; height: 13px; border-radius: 50%; border: 1.5px dashed var(--ink-4); flex: none; margin-top: 3px; }
 .stamp { margin-top: 4px; padding: 1px 6px; border-radius: 5px; background: var(--quiet-soft); color: var(--ink-2); font-size: 11px !important; } .stamp:hover { background: var(--accent-soft); color: var(--accent); }
 @media (max-width: 1120px) { .workbench:not(.fill) { grid-template-columns: minmax(0, 1fr); } .workbench:not(.fill) .wb-side { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); align-items: start; } }
+/* A narrow picture gives the timeline its own row. */
+@container (max-width: 520px) { .transport-bar { flex-wrap: wrap; } .timeline { order: -1; flex: 1 0 calc(100% - 20px); margin: 2px 10px 6px; } .transport .clock { margin-left: auto; } }
+@media (max-width: 1400px) { .workbench { grid-template-columns: minmax(0, 1fr) 284px; } }

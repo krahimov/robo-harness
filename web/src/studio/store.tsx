@@ -104,6 +104,10 @@ function useStudioState() {
     return () => clearInterval(timer);
   }, [refreshSystem, working]);
 
+  // Follow the open run until it ends, then show its first attempt. Storing the final status ends this effect, so
+  // what happens afterwards is decided by what is open at that moment, not by the effect still being mounted.
+  const shown = useRef<{ run?: string; episode?: string }>({});
+  shown.current = { run: run?.id, episode: recording.episode?.id };
   useEffect(() => {
     if (!run || !isActive(run.status)) return;
     let live = true;
@@ -113,9 +117,10 @@ function useStudioState() {
         if (!live) return;
         setRun(next);
         if (isActive(next.status)) return;
-        await refresh(); void refreshSystem();
+        clearInterval(timer);
         const first = next.results?.[0];
-        if (first && live) await openRecording(first.artifact_id, `${next.name} / attempt ${first.index}`, first);
+        if (first && shown.current.run === next.id && !next.results?.some(episode => episode.id === shown.current.episode)) await openRecording(first.artifact_id, `${next.name} / attempt ${first.index}`, first);
+        await refresh(); void refreshSystem();
       } catch (problem) { if (live) setError((problem as Error).message); }
     }, 850);
     return () => { live = false; clearInterval(timer); };

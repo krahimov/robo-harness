@@ -1,6 +1,6 @@
 /** Shapes of the run history, trace, system and layout endpoints, and hooks that load them. */
 import { useCallback, useEffect, useState } from 'react';
-import { api, type Runtime } from '../types';
+import { api, type Episode, type Runtime } from '../types';
 
 export type { Runtime } from '../types';
 export type RunKind = 'experiment' | 'comparison' | 'teacher-student' | 'scene' | 'study';
@@ -70,3 +70,6 @@ export async function download(path: string, body: unknown, name: string) {
   if (!response.ok) { const problem = await response.json().catch(() => ({ detail: 'Export failed' })); throw new Error(typeof problem.detail === 'string' ? problem.detail : JSON.stringify(problem.detail)); }
   saveBlob(await response.blob(), name);
 }
+
+/** The verdict reports are built on: the first one. Judging an attempt again adds a verdict and never changes this one. */
+export const firstVerdict = (episode: Episode) => episode.evaluations.find(item => item.id === episode.initial_evaluation_id) ?? episode.evaluations[episode.evaluations.length - 1];
