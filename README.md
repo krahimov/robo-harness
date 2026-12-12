@@ -26,21 +26,27 @@ Open [the studio](http://127.0.0.1:5178) or the backend's [API documentation](ht
 
 Export optional settings from [.env.example](.env.example) before launching. The application does not automatically load `.env` files. The server binds to localhost and is intended for one user's development machine; multi-user authentication and production hosting are not included.
 
+Set `STUDIO_API_PORT` and `STUDIO_WEB_PORT` to run a second checkout next to the first. Each checkout keeps its own `.data` folder unless `STUDIO_DATA_DIR` names another.
+
 For separate terminals, run `uv sync --frozen` and `uv run uvicorn studio.main:app --host 127.0.0.1 --port 8788` from `backend/`, then `npm ci` and `npm run dev` from `web/`.
+
+## Find your way
+
+The sidebar follows the work: author a scene, demonstrate, teach, evaluate, compare. Every screen and record has its own address, and **⌘K** finds both. **Run history** lists every run, including the failed ones, and opens the evidence trail behind each number: stored records, files with their hashes, and the count taken again. **Studies** fix the question, seeds and decision rule before anything runs. See [the studio's screens](docs/studio-interface.md).
 
 ## Build a demonstration
 
-1. Open **Scene builder**. The agent conversation sits beside the simulator; narrow windows use **Agent** and **Scene** tabs.
-2. Attach photos to the composer and describe the operation. **Scene settings** selects the robot, task, builder, known measurements, mesh assets, and Codex subscription or API connection. Examples work without a model call.
+1. Open **Scene builder**. The agent conversation sits beside the simulator; narrow windows use **Conversation** and **Scene** tabs.
+2. Attach photos to the composer and describe the operation. **Settings** selects the robot, task, builder, known measurements, mesh assets, and Codex subscription or API connection. Examples work without a model call.
 3. Send the request with Enter. Astra builds, simulates, inspects feedback, and records the result. Follow-up messages preserve the scene and conversation context.
-4. Select an object in **Edit scene**. Drag its permitted axes, edit its position or dimensions, or choose **Ask agent about this**. Each applied edit creates a revision and reruns the teacher. Add reusable machinery from the object inspector's **+** control.
-5. Inspect the recording, **Details** task checks, and optional **Blender render**. Scene history opens previous revisions. **Save demonstration** sends the recorded operation to Workspace for an independent actor experiment.
+4. Select an object in **Edit objects**. Drag its permitted axes, edit its position or dimensions, or choose **Ask about this**. Each applied edit creates a revision and reruns the teacher. Add reusable machinery from the object list.
+5. Inspect the recording, the **Checks** tab, and the optional Blender render. **Scenes** opens previous revisions. **Save as demonstration** sends the recorded operation to Workspace for an independent actor experiment.
 
 The [workspace guide](docs/agent-workspace.md) explains selection, revisions, saved drafts, editing limits, and task preservation.
 
 Both author connections use exactly `gpt-6-astra`. The default prefers a saved Codex ChatGPT login; each draft preserves its chosen connection. The studio asks Codex to use its own saved login and never reads or copies its token. Codex calls consume subscription usage; API calls use the API project. Uploading a photo stores it locally; generation sends the selected references and brief through the chosen connection.
 
-Task requirements are human-owned versions. **Edit as new version** changes outcome definitions and teacher operations without rewriting previous recordings. The author can arrange the scene and motion but cannot save changes to the task. The judge rubric describes how to inspect those requirements. Demonstration exports retain their task snapshot, and legacy imports remain supported.
+Task requirements are human-owned versions. **Edit as a new version** changes outcome definitions and teacher operations without rewriting previous recordings. The author can arrange the scene and motion but cannot save changes to the task. The judge rubric describes how to inspect those requirements. Demonstration exports retain their task snapshot, and legacy imports remain supported.
 
 The scene language supports the primary box plus up to five additional movable boxes or cylinders, 24 static props, and an approximate conveyor. Supplied teacher operations support up to two sequential transfers or a lift-and-hold example. Photo input allows four images, each at most 8 MiB and 20 megapixels. OBJ input allows 256 KiB, 400 vertices, and 800 triangles, without textures or external files; meshes become static geometry with convex-hull collision. Imported mesh dimensions and photograph scale remain editable assumptions. See [scene-author contracts](docs/scene-author.md).
 
@@ -191,7 +197,7 @@ With the local server running, `python3 scripts/smoke.py` records two demonstrat
 
 [CI](.github/workflows/ci.yml) is prepared for backend tests on Python 3.12/3.13 and a Node.js 24 frontend build. It requires no credentials and does not download model weights. Native robot tests skip when separately installed assets are absent. The optional ICRT runtime regression suite has a separate command in its integration guide; it does not load checkpoint weights. GitHub-hosted CI has not been run as part of this release preparation; [validation](docs/validation.md) records the local checks.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and [AGENTS.md](AGENTS.md) for repository rules. Studio code uses the [MIT license](LICENSE). Downloaded source, weights, and robot assets retain their own terms; the [ICRT licensing notes](integrations/icrt/README.md#checkpoints-source-changes-and-licenses) document the upstream notices and unresolved model-license metadata.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and [AGENTS.md](AGENTS.md) for repository rules. Studio code uses the [MIT license](LICENSE). The interface font, Geist, is installed from npm under the SIL Open Font License 1.1. Downloaded source, weights, and robot assets retain their own terms; the [ICRT licensing notes](integrations/icrt/README.md#checkpoints-source-changes-and-licenses) document the upstream notices and unresolved model-license metadata.
 
 The latest [recovery, stress, calibration, and ICRT verification](docs/closed-loop-and-stress.md) records a paired gripper-fault recovery, eight passing predeclared stress cases, an unlabelled human-review packet, and the remaining ICRT manipulation failure.
 
