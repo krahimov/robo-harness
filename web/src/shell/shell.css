@@ -31,12 +31,12 @@ kbd { font: 500 10.5px/1 var(--mono); color: var(--ink-3); border: 1px solid var
 
 .page { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .page-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px var(--s4); min-height: 62px; padding: 9px var(--s5); border-bottom: 1px solid var(--line); flex: none; }
-.page-id { min-width: min-content; max-width: 100%; flex: 1 1 200px; }
+.page-id { min-width: min(140px, 100%); max-width: 100%; flex: 1 1 200px; } .page-id:has(h1 ~ *) { min-width: min(340px, 100%); } .page-id:has(h1 ~ * ~ *) { min-width: min(420px, 100%); } /* a title with badges wraps the buttons before it loses one */
 .page-id ol { display: flex; align-items: center; color: var(--ink-3); font-size: 12px; line-height: 1.3; }
 .page-id li { display: flex; align-items: center; white-space: nowrap; } .page-id li svg { margin: 0 4px; color: var(--ink-4); }
 .page-id a { color: inherit; } .page-id a:hover { color: var(--ink); }
 .page-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.page-title h1 { min-width: 140px; font-size: 18px; line-height: 1.35; letter-spacing: -0.015em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-title h1 { min-width: min(140px, 100%); font-size: 18px; line-height: 1.35; letter-spacing: -0.015em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .page-views, .page-actions { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .page-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s5); display: flex; flex-direction: column; gap: var(--s4); }
 .page-scroll > * { flex: none; }
@@ -76,5 +76,5 @@ dialog.find::backdrop { background: rgb(5 7 6 / 0.55); }
   .side { position: fixed; inset: 0 auto 0 0; width: 264px; z-index: 60; translate: -100% 0; visibility: hidden; transition: translate 0.2s var(--ease), visibility 0.2s; box-shadow: var(--shadow-dialog); }
   .side.open { translate: 0 0; visibility: visible; transition: translate 0.2s var(--ease), visibility 0s; } .side-veil { display: block; position: fixed; inset: 0; z-index: 55; background: rgb(5 7 6 / 0.6); }
   .menu-btn { position: absolute; display: grid; place-items: center; left: 10px; top: 14px; width: 34px; height: 34px; border-radius: 8px; z-index: 5; } .page-head { padding-left: 54px; padding-right: 14px; }
-  .page-scroll { padding: 14px; }
+  .page-scroll { padding: 14px; } .page-title { flex-wrap: wrap; gap: 2px 10px; } .page-title h1 { max-width: 100%; }
 }
