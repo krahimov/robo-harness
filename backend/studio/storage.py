@@ -20,8 +20,15 @@ def connection():
     return db
 
 
+def new_record(kind, body):
+    """A record as it is first stored. Records of runs also name the code revision that made them."""
+    from studio.provenance import STAMPED_KINDS, runtime_stamp
+    stamp = {"runtime": runtime_stamp()} if kind in STAMPED_KINDS else {}
+    return {"id": uuid.uuid4().hex, "created_at": now(), **stamp, **body}
+
+
 def save(kind, body):
-    record = {"id": uuid.uuid4().hex, "created_at": now(), **body}
+    record = new_record(kind, body)
     with connection() as db:
         db.execute("INSERT INTO records VALUES (?, ?, ?)", (record["id"], kind, json.dumps(record, allow_nan=False)))
     return record
@@ -29,7 +36,7 @@ def save(kind, body):
 
 def save_many(items):
     """Publish linked records together, before any worker can act on them."""
-    records = [(kind, {"id": uuid.uuid4().hex, "created_at": now(), **body}) for kind, body in items]
+    records = [(kind, new_record(kind, body)) for kind, body in items]
     with connection() as db:
         db.executemany("INSERT INTO records VALUES (?, ?, ?)",
             [(record["id"], kind, json.dumps(record, allow_nan=False)) for kind, record in records])
@@ -77,10 +84,14 @@ def write_artifact(data):
     return id
 
 
-def read_artifact(id):
+def artifact_path(id):
     if len(id) != 32 or any(c not in "0123456789abcdef" for c in id):
         raise KeyError("Invalid artifact ID")
     path = ROOT / "artifacts" / f"{id}.json"
     if not path.exists():
         raise KeyError("Artifact not found")
-    return json.loads(path.read_text())
+    return path
+
+
+def read_artifact(id):
+    return json.loads(artifact_path(id).read_text())

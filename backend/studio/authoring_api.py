@@ -11,6 +11,7 @@ from pydantic import Field, ValidationError, model_validator
 from studio import storage as db
 from studio.authoring import MODEL, AuthorError, AuthorCancelled, SceneProgram, author_scene, compile_program
 from studio.images import MAX_IMAGE_BYTES, MAX_IMAGES, save_image, image_path
+from studio.provenance import runtime_stamp
 from studio.schemas import StrictModel, Promotion, Scene
 from studio.author_providers import (
     Provider, connection_status, default_provider, provider_model_and_source,
@@ -43,6 +44,7 @@ router = APIRouter(prefix="/api")
 pool: ThreadPoolExecutor | None = None
 jobs: dict[str, threading.Event] = {}
 job_lock = threading.RLock()
+MAX_PENDING_JOBS = 4
 
 
 def startup():
@@ -255,7 +257,7 @@ def run_scene_edit(id, program, event):
         with job_lock:
             if event.is_set():
                 return
-            child = db.update("scene", id, status="running")
+            child = db.update("scene", id, status="running", started_at=db.now(), runtime=runtime_stamp())
         progress("Compiling your edit and recording the simulation in MuJoCo.")
         if child.get("embodiment") in GENERAL_EMBODIMENTS or isinstance(program, GeneralWorldProgram):
             spec, artifact, verification = compile_general_world(
@@ -280,13 +282,13 @@ def run_scene_edit(id, program, event):
             db.update("scene", id, spec=spec, task=artifact["task"], verification=verification,
                 artifact_id=artifact_id, blender=artifact.get("blender"),
                 asset_ids=asset_ids, assets=[public_asset(mesh_data(key)) for key in asset_ids],
-                status="ready", error=None, summary=child["prompt"] + " Recorded a new teacher demonstration. Task requirements are unchanged; review the state checks.")
+                status="ready", finished_at=db.now(), error=None, summary=child["prompt"] + " Recorded a new teacher demonstration. Task requirements are unchanged; review the state checks.")
             published = True
     except AuthorCancelled:
-        db.update("scene", id, status="cancelled", error="Scene edit cancelled. The parent revision is unchanged.")
+        db.update("scene", id, status="cancelled", finished_at=db.now(), error="Scene edit cancelled. The parent revision is unchanged.")
     except Exception as exc:
         safe_error = scene_editing.validation_message(exc) if isinstance(exc, (ValueError, AuthorError)) else "The scene edit could not compile. The parent revision is unchanged."
-        db.update("scene", id, status="cancelled" if event.is_set() else "failed", error=safe_error)
+        db.update("scene", id, status="cancelled" if event.is_set() else "failed", finished_at=db.now(), error=safe_error)
     finally:
         try:
             if not published:
@@ -306,7 +308,7 @@ def queue_scene_edit(parent, program, summary, selected_object_id=None):
             raise HTTPException(409, "Finish generating this scene before making a direct edit.")
         if pool is None:
             raise HTTPException(503, "The scene author is not running. Restart the backend.")
-        if len(jobs) >= 4:
+        if len(jobs) >= MAX_PENDING_JOBS:
             raise HTTPException(409, "The scene author has four pending jobs. Wait for one to finish.")
         if parent.get("builder") == "blender":
             from studio.blender_adapter import status
@@ -370,7 +372,7 @@ def run_author(id, event):
         with job_lock:
             if event.is_set():
                 return
-            draft = db.update("scene", id, status="running")
+            draft = db.update("scene", id, status="running", started_at=db.now(), finished_at=None, runtime=runtime_stamp())
         context = scene_editing.author_context(draft)
         if context:
             # Keep the user's saved message untouched; only the provider input
@@ -441,13 +443,13 @@ def run_author(id, event):
                 asset_ids=list(dict.fromkeys(p['asset_id'] for p in props if p.get('asset_id')))
                 result.update(asset_ids=asset_ids,assets=[public_asset(mesh_data(key)) for key in asset_ids])
             artifact_id = db.write_artifact(result.pop("artifact"))
-            db.update("scene", id, **result, artifact_id=artifact_id, status="ready", error=None)
+            db.update("scene", id, **result, artifact_id=artifact_id, status="ready", finished_at=db.now(), error=None)
     except AuthorCancelled:
-        db.update("scene", id, status="cancelled", error="Generation cancelled. Your brief and references are saved.")
+        db.update("scene", id, status="cancelled", finished_at=db.now(), error="Generation cancelled. Your brief and references are saved.")
     except Exception as exc:
         # Never store/log provider exception bodies, credentials, or reference image bytes.
         error = str(exc) if isinstance(exc, AuthorError) else "Scene generation failed. Your brief and references are saved; retry or revise the request."
-        db.update("scene", id, status="cancelled" if event.is_set() else "failed", error=error)
+        db.update("scene", id, status="cancelled" if event.is_set() else "failed", finished_at=db.now(), error=error)
     finally:
         with job_lock:
             if jobs.get(id) is event:
@@ -473,7 +475,7 @@ def generate_scene(id: str):
             raise HTTPException(409, "Create a revision of this scene before generating again.")
         if pool is None:
             raise HTTPException(503, "The scene author is not running. Restart the backend.")
-        if len(jobs) >= 4:
+        if len(jobs) >= MAX_PENDING_JOBS:
             raise HTTPException(409, "The scene author has four pending jobs. Wait for one to finish.")
         event = threading.Event()
         jobs[id] = event
