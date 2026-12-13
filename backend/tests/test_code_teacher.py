@@ -592,6 +592,11 @@ def test_fake_loop_runs_end_to_end_and_never_activates(data_dir):
                          "paradigm": "fine-tuned", "fixed_weights": False, "stress_eval": None}.items():
         assert best[field] == value, field
     assert best["obs_segments_used"] == ["phase", "qpos"] and best["randomization"]["pos_xy_m"] == 0.08
+    for policy in storage.all_records("student_policy"):
+        assert policy["dataset_sha256"]
+        assert policy["evaluation_split"] == {
+            "dev_seeds": result["dev_seeds"], "holdout_seeds": result["holdout_seeds"],
+        }
     assert best["program_sha256"] == result["source"]["program_sha256"]
     # The record names the checkpoint folder; it holds no host path.
     assert best["checkpoint_dir"] == best["policy_id"] and str(data_dir) not in json.dumps(best)

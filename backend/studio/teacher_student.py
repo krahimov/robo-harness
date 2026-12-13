@@ -865,6 +865,8 @@ def _persist_policy(
     iteration: int,
     episodes: list[dict[str, Any]],
     metrics: dict[str, Any],
+    dev_seeds: list[int],
+    holdout_seeds: list[int],
     dev_eval: dict[str, Any],
     holdout_eval: dict[str, Any],
     stress_eval: dict[str, Any],
@@ -904,7 +906,12 @@ def _persist_policy(
         "checkpoint_dir": str(folder),
     }
     save_checkpoint(folder, policy, metadata)
-    return db.save("student_policy", {**metadata, "policy_sha256": policy.weight_sha256()})
+    # Only the evaluation record receives the split. The learner and checkpoint
+    # files receive no evaluation seeds.
+    return db.save("student_policy", {
+        **metadata, "policy_sha256": policy.weight_sha256(),
+        "evaluation_split": {"dev_seeds": dev_seeds, "holdout_seeds": holdout_seeds},
+    })
 
 
 def checkpoint_folder(record: dict[str, Any]) -> Path:
@@ -1082,6 +1089,8 @@ def _run_fixture_loop(
             iteration=0,
             episodes=[base_artifact],
             metrics=iter0_metrics,
+            dev_seeds=dev_seeds,
+            holdout_seeds=holdout_seeds,
             dev_eval=iter0_dev,
             holdout_eval=iter0_holdout,
             stress_eval=iter0_stress,
@@ -1266,6 +1275,8 @@ def _run_fixture_loop(
                         iteration=it,
                         episodes=train_episodes,
                         metrics=metrics,
+                        dev_seeds=dev_seeds,
+                        holdout_seeds=holdout_seeds,
                         dev_eval=dev_eval,
                         holdout_eval=holdout_eval,
                         stress_eval=stress_eval,

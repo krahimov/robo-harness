@@ -2248,6 +2248,12 @@ def _run_loop(
             "teacher_effort": teacher_effort,
             "hypothesis": hypothesis,
             "training_episodes": len(episodes),
+            # Keep evaluation membership next to the exact training dataset.
+            # Never include it in the training ZIP, scene controller or planner brief.
+            "evaluation_split": {
+                "dev_seeds": [s["seed"] for s in dev_starts],
+                "holdout_seeds": [s["seed"] for s in held_starts],
+            },
             "dataset_sha256": dataset_sha256,
             "metrics": metrics,
             "dev_eval": _rate_only(dev),

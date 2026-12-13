@@ -116,6 +116,11 @@ def test_teacher_student_loop_improves_student_over_single_demo_baseline(tmp_pat
 
     result = teacher_student.run_teacher_student_loop(run_rec["id"], threading.Event(), planner_fn=fake_opus_planner)
     assert result["status"] == "completed", result
+    for policy in storage.all_records("student_policy"):
+        assert policy["dataset_sha256"]
+        assert policy["evaluation_split"] == {
+            "dev_seeds": result["dev_seeds"], "holdout_seeds": result["holdout_seeds"],
+        }
     assert len(seen_briefs) == 1
     assert len(result["iterations"]) == 2
     iter0_rate = result["iterations"][0]["holdout"]["pass_rate"]
